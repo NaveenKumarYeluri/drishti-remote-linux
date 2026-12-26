@@ -1,0 +1,241 @@
+# Drishti Remote Linux — Project State & AI Handoff
+
+> **This file is the single source of truth for the project.** Update it whenever architecture, status, commands, or decisions change. Other AIs/developers should read this first, then [docs/](docs/).
+
+Last updated: 2026-12-26
+
+## 1. What we are building
+
+**Drishti Remote — Linux edition** (दृष्टि = "vision/sight") is the Linux port of the open-source remote desktop application Drishti Remote.
+
+- **Now:** Linux x86-64 desktop app (host + controller in one app) with a Qt Widgets UI, plus the self-hosted relay server.
+- **Interoperability (hard requirement):** wire-compatible with the Windows edition (`https://github.com/NaveenKumarYeluri/drishti-remote`, .NET 11 + Avalonia) — same protocol v1, same 9-digit device IDs, same relay server, Linux ⇄ Windows sessions in both directions.
+- **Derivation:** the protocol design, relay behavior, feature set, tests structure, branding, and docs are adapted from the upstream Windows edition (AGPL-3.0-or-later). All C++ code in this repo is a from-scratch implementation of the same wire protocol; the Linux platform layer, packaging, scripts, and CI are new. See [NOTICE.md](NOTICE.md).
+- **License:** GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later).
+- **Repository:** public GitHub repository `NaveenKumarYeluri/drishti-remote-linux`, with CI and release workflows under `.github/workflows/`.
+
+### Product goals (feature parity with the Windows edition, adapted to Linux)
+
+- Remote screen viewing and mouse/keyboard control over LAN or internet.
+- Hybrid connectivity: LAN discovery (UDP), direct TCP, optional self-hosted relay for 9-digit-ID connections, direct UDP hole punching with relay fallback.
+- Security: end-to-end encryption (SRP-6a PAKE + AES-256-GCM), rotating one-time code, host approval by default, opt-in unattended mode (stored SRP verifier only).
+- Multi-monitor selection, adaptive JPEG streaming, clipboard sync (text/images/copied files), encrypted in-session chat, view-only sessions, resumable bidirectional file transfer, host system audio (opt-in), session recording, address book, history, light/dark theme, rotating privacy-safe logs, in-app local relay controls, in-app updates.
+
+## 2. Agreed decisions (Q&A with the owner)
+
+| Topic | Decision |
+|---|---|
+| Stack | **C++20 + Qt 6 (Widgets) + OpenSSL + native Linux APIs.** No .NET (owner rejected it), no Electron, no memory-hungry runtimes. Protocol core, relay server, platform layer and UI all in C++. |
+| Why Qt | Toolchain already on the dev machine (qt6-base 6.12.1, gcc 16, CMake 4.5, gtest), low memory, `QClipboard` covers X11+Wayland clipboard natively, `QWebSocket`/`QTcpSocket`/`QUdpSocket` for networking, QSS theming for a modern look. |
+| Interop | **Full** with the Windows edition: protocol v1 unchanged, same relay. Linux reports platform `linux` on the wire. `docs/PROTOCOL.md` (ported from upstream) is the wire reference. |
+| Repo | `~/Videos/drishti-remote-linux`, public GitHub repo `NaveenKumarYeluri/drishti-remote-linux`, pushed via the owner's `gh` login **after the build/tests are green**. |
+| Git identity | Repo-local `Drishti Contributors <drishti-contributors@users.noreply.github.com>`. **Never** use the owner's personal name/email. |
+| Builds | **GitHub Actions is the authoritative build** (release packaging: bundled-libs tar.gz **and** AppImage, relay tar.gz, Docker). Local builds are allowed **only for less intensive tasks** (dev builds, tests) and must be resource-capped (`scripts/build.sh`: 2 compile jobs). |
+| Packaging | **Both** `DrishtiRemote-linux-x64.tar.gz` (bundled Qt/OpenSSL libs, desktop entry, icons, relay) **and** `DrishtiRemote-linux-x64.AppImage`, each with `.sha256`; plus relay-only `DrishtiRelay-linux-x64.tar.gz`. In-app updater consumes the tar.gz. |
+| Linux display support | **X11 full + Wayland best-effort** (xdg-desktop-portal ScreenCast capture, uinput input). The dev machine has no root, so uinput/udev-dependent paths must degrade gracefully with clear diagnostics. |
+| Names | **Use Indian names wherever possible** in examples, sample data, and test fixtures (Aarav, Meera, Kabir, Ananya, Rohan, Lakshmi, …). The project name itself is Indian (Drishti). |
+
+## 3. Resource rules for AI/developers
+
+- Local machine: Arch Linux, KDE Plasma on **Wayland** (XWayland available, `DISPLAY=:1`), 4 cores, ~8 GB RAM (other apps running), ~9 GB free disk. **No root/sudo.**
+- Installed toolchain (system packages): gcc/g++ 16, CMake 4.5, Qt 6.12.1 (Widgets/Network/WebSockets/DBus/Test/Svg/Multimedia), OpenSSL 3 headers, X11/Xtst/Xfixes/Xrandr headers, PipeWire 1.6.12 headers, libpulse headers, dbus-1 headers, gtest 1.18.
+- **Only run resource-capped local builds** via `scripts/build.sh` (or `-j2` directly). Self-contained packaging, AppImage builds, and Docker image builds belong in GitHub Actions — do not run them locally.
+- Tests must not require a real display server, audio devices, or admin rights; hardware-dependent Linux integration tests are opt-in via `DRISHTI_LINUX_E2E=1` and skip otherwise.
+- Never install large toolchains without asking the owner first.
+
+## 4. Privacy and git rules (non-negotiable)
+
+- **No personal data in git.** Never commit real names, personal email addresses, local user paths (`/home/<user>`), device IDs, app settings/history, credentials, or certificates. Commits use the repo-local identity from section 2; `.gitignore` blocks build output, app runtime data, local config/secrets, and certificates.
+- **Small, meaningful commits.** One feature or bug fix per commit with conventional prefixes: `feat(core):`, `feat(app):`, `feat(platform):`, `feat(server):`, `fix(...)`, `test(...)`, `build:`, `ci:`, `docs:`, `chore:`. Never squash unrelated work. Commit only after the related build/tests pass (or clearly note WIP in the body).
+- The upstream repository URL and its GitHub account name appear only where attribution/docs require it (README, NOTICE, updater constants) — that is a public project reference, not personal data.
+
+## 5. Repository layout
+
+```
+CMakeLists.txt                          Root build (Qt6, OpenSSL, ctest)
+cmake/                                  Helper modules (warnings, Qt setup)
+AGENTS.md                               This file
+README.md, NOTICE.md, LICENSE, docs/    User/developer documentation
+assets/branding/                        Canonical brand icon: drishti-icon.svg, drishti.ico, drishti-256.png
+scripts/build.sh                        Resource-capped local build/test/run helper
+scripts/relay.sh                        Local relay helper (foreground/background/status/stop)
+scripts/package.sh                      Release bundle builder (tar.gz with bundled libs + desktop entry)
+deploy/                                 systemd unit, desktop entry, udev rule, Caddy example, AppImage config
+src/
+  core/                                 Static lib `drishti_core` (Qt6::Core/Network/Gui, OpenSSL):
+    crypto/                             Srp (OpenSSL BIGNUM SRP-6a), SrpVerifier, OneTimeCode,
+                                        SecureChannel (AES-256-GCM, HKDF-SHA256, counter nonces)
+    protocol/                           Packet codecs (kinds 1–6), ControlMessage (JSON), ChatRules,
+                                        AudioRules, ClipboardRules, FileTransferRules, UdpReflection, RelaySignal
+    transport/                          Transport interface, TcpTransport (length-prefixed framing),
+                                        RelayClient + RelaySessionTransport (QWebSocket),
+                                        UdpTransport (reliable DRU1), P2PNegotiator
+    session/                            SessionHandshake (host + controller state machines), HandshakeErrors
+    services/                           HostService, HostOptions, HostSessionRunner, ControllerService,
+                                        ConsentPrompt, ChatModels, ConnectionQuality
+    storage/                            AppSettings, SettingsStore (XDG paths, same camelCase JSON schema)
+    net/                                LanDiscovery (UDP 47825), EndpointParser
+    platform/                           AudioPcmConverter (48 kHz stereo conversion/resampling)
+  platform/                             Static lib `drishti_platform` (new in this repo):
+    LinuxPaths, LinuxSession            XDG paths, session detection (X11/Wayland/Headless)
+    X11ScreenCapture                    XRandR monitors, XGetImage, XFixes cursor, QImage resize/JPEG
+    PortalScreenCapture                 xdg-desktop-portal ScreenCast (QtDBus) + PipeWire stream (libpipewire)
+    X11InputSink                        XTest mouse/wheel/keys, Win-VK → keysym/keycode mapping, Unicode text
+    UinputInputSink                     /dev/uinput virtual keyboard + absolute mouse (Wayland)
+    LinuxClipboard                      QClipboard wrapper: text, PNG image, file URL list
+    LinuxAudioCapture/Playback          libpulse (PulseAudio simple API) monitor capture + playback,
+                                        48 kHz/16-bit/stereo, software volume
+    XdgAutostart                        ~/.config/autostart/drishti-remote.desktop management
+  server/                               Executable `DrishtiRelay` (Qt console app):
+    RelayHub, WebSocket endpoints /ws/host + /ws/control, /healthz, /api/info,
+    landing page, favicon, pause mode, loopback control endpoint, RelayUdpReflector
+  app/                                  Executable `DrishtiRemote` (Qt Widgets):
+    main.cpp, MainWindow                Sidebar shell + pages (Home, Connect, Sessions, Settings, About)
+    ConsentDialog, ViewerWindow, HostChatWindow, RecordingWindow
+    viewmodels/                         Headless-testable QObject view models + commands
+    services/                           AppLog (rotating), VirtualKeys (Avalonia-equivalent VK map),
+                                        Updater, LocalRelayManager, SessionRecorder/Player, Diagnostics
+    styles/                             QSS theme (dark/light), vector icon resources (QtSvg)
+tests/                                  QtTest suites mirroring upstream test areas:
+    crypto, protocol codecs/rules, TCP framing, UDP transport/P2P, handshake,
+    relay server, host/controller integration (loopback), settings/storage,
+    Linux platform logic (paths, key maps, capture geometry, autostart, updater)
+.github/workflows/                      ci.yml, release.yml
+Dockerfile, docker-compose.yml          Relay server container build
+```
+
+## 6. Architecture summary
+
+The architecture mirrors the upstream Windows edition ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/PROTOCOL.md](docs/PROTOCOL.md)):
+
+- `core` depends only on Qt (Core/Network/Gui) + OpenSSL. `platform` and `server` depend on `core`. `app` depends on `core` + `platform`.
+- Transports: direct TCP (1-byte kind + 4-byte big-endian length + payload, port 47821), relay WebSockets (`/ws/host`, `/ws/control`, port 47800), reliable UDP (`DRU1`) for direct P2P with relay fallback before the SRP handshake.
+- Handshake: SRP-6a (RFC 3526 group 14, SHA-256, identity `drishti`), then AES-256-GCM with directional HKDF keys and counter nonces. Plaintext packets: `[kind:1][payload]` — 1 video, 2 control JSON, 3 clipboard text, 4 file chunk, 5 clipboard image, 6 audio.
+- Host service: direct listener, LAN discovery (UDP 47825), relay loop with backoff, 5-minute OTP rotation, consent prompts (60 s, Deny default), per-session runners with view-only enforcement, clipboard polling (~700 ms), audio forwarding, host→controller file transfer.
+- Controller service: connect (direct/relay), handshake, viewer events, input/clipboard/file/chat helpers, view-only local enforcement, host-file offers with Receive/Decline (60 s timeout).
+
+### C++/Qt implementation model (differs from upstream's async/await)
+
+- Networking runs on Qt's event loop (async, non-blocking). Each session is a QObject state machine driven by readyRead/socket signals — no blocking waits anywhere.
+- Heavy work (JPEG encode/decode, capture, scaling) runs on `QThreadPool` workers and posts results back through queued signals.
+- View models are plain QObjects with properties/signals, so tests drive logic headlessly (same idea as upstream's headless view-model tests); widgets bind to them.
+- All protocol structs use explicit little-endian encode/decode helpers (no reliance on host byte order).
+
+### Linux-specific design
+
+| Concern | Design |
+|---|---|
+| Session detection | `LinuxSession` reads `XDG_SESSION_TYPE` / `WAYLAND_DISPLAY` / `DISPLAY` → `X11`, `Wayland`, or `Headless`. Platform factories pick backends per capability and log the chosen combination at startup. |
+| Screen capture (X11) | `X11ScreenCapture`: XRandR monitor enumeration (Xinerama/root fallback), `XGetImage` per monitor, BGRA→RGBA conversion, cursor composited from `XFixesGetCursorImage`, `QImage::scaled` (smooth) resize, JPEG encode, frame hash to skip unchanged frames. |
+| Screen capture (Wayland) | `PortalScreenCapture`: xdg-desktop-portal ScreenCast handshake over QtDBus (CreateSession → SelectSources → Start → OpenPipeWireRemote fd), PipeWire stream via `libpipewire-0.3` on the portal's remote fd, frames converted to the same JPEG path. Unavailable states surface as "screen sharing unavailable" with a reason. |
+| Input (X11) | `X11InputSink`: XTest. Win-VK (wire format) → keysym → keycode mapping; `extended` flag selects numpad variants; Unicode text via per-character keysym with scratch-keycode remapping for unmapped characters (xdotool-style). |
+| Input (Wayland) | `UinputInputSink`: `/dev/uinput` virtual keyboard + absolute mouse (0..65535 ABS axes). Needs write access (`input` group or `deploy/udev/99-drishti-uinput.rules`). XTest-over-XWayland is a documented partial fallback (X11 apps only). |
+| Clipboard | `LinuxClipboard` wraps `QClipboard` (Wayland-native and X11-bridged): text via `QString`, images via PNG round-trip, copied files via `text/uri-list` URLs. |
+| Audio | `LinuxAudioCapture`: default sink **monitor** capture via libpulse (`pa_simple` or async API) → 48 kHz/16-bit/stereo PCM chunks; `LinuxAudioPlayback`: libpulse playback stream with software volume 0–100. Missing audio server → capture/playback unavailable, session continues (same as upstream). |
+| Startup | `XdgAutostart` writes/removes `~/.config/autostart/drishti-remote.desktop`. |
+| Paths | `LinuxPaths` (XDG Base Directory): config `~/.config/drishti-remote`, logs `~/.local/state/drishti-remote/logs`, updates `~/.local/share/drishti-remote/updates`, downloads `~/Downloads/DrishtiRemote`, recordings `~/Videos/DrishtiRemote/Recordings` (XDG user dirs when available). |
+| Updater | GitHub Releases for `NaveenKumarYeluri/drishti-remote-linux`, asset `DrishtiRemote-linux-x64.tar.gz` + `.sha256`, safe tar extraction (path-traversal guarded, no `/`, `..`, symlinks escaping), `apply-update.sh` helper (waits for PID, copies payload, restarts). |
+| Local relay | Bundled `relay/DrishtiRelay` binary (release tarball) or dev build output. `LocalRelayManager` launches/pauses/resumes/stops it with the loopback control token (same `/internal/control` endpoint semantics as upstream). |
+| Window attention | `WindowAttention`: restore + `activateWindow()` + X11 urgency hint when available. No Windows taskbar flashing on Linux. |
+| Capture exclusion | Not available on Linux (no portable equivalent of `WDA_EXCLUDEFROMCAPTURE`); documented limitation — same-PC loopback testing should use the localhost relay or a second PC. |
+| Icons | No Segoe MDL2 font on Linux: theme uses QtSvg-rendered vector icon resources; brand PNG/SVG for window/desktop icons. |
+| Fonts | Default system sans; UI avoids Windows-only font families. |
+
+### Deliberate deviations from upstream wire defaults
+
+- Host display-name default and LAN discovery defaults are platform-neutral (`Drishti PC`, platform `linux`) instead of `Windows PC`/`windows`; the platform string is informational only.
+- Settings live at `~/.config/drishti-remote/settings.json` (XDG) instead of `%APPDATA%\DrishtiRemote`, but the JSON schema (camelCase keys) matches upstream so documentation stays aligned.
+- Everything else stays wire-identical to the Windows edition.
+
+## 7. Build / test commands (resource-capped)
+
+```bash
+scripts/build.sh              # configure + build (capped, Debug)
+scripts/build.sh test         # build + ctest (QtTest)
+scripts/build.sh run-app      # run the desktop app (dev build)
+scripts/build.sh run-server   # run the relay server (dev build)
+
+# Directly, when needed:
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build -j2
+ctest --test-dir build --output-on-failure
+```
+
+- App data: `~/.config/drishti-remote/settings.json`; logs `~/.local/state/drishti-remote/logs/drishti.log` (rotating, 5 × 512 KB).
+- Relay dev run: `./build/server/DrishtiRelay` → `http://127.0.0.1:47800`, `curl /healthz` to verify.
+- Local relay logs/PID (background helper): `~/.local/state/drishti-remote/relay.log`, `relay.err.log`, `relay.pid`.
+
+## 8. CI/CD
+
+- `.github/workflows/ci.yml`: Ubuntu runner — configure, capped build, full ctest run (junit artifact), Docker relay image build + `/healthz` smoke test, and a release-packaging smoke check.
+- `.github/workflows/release.yml`: on tag `v*` — build/test, package the app with bundled Qt/OpenSSL libs (`scripts/package.sh`), build the AppImage, assemble `DrishtiRemote-linux-x64.tar.gz` + `.sha256` and `DrishtiRemote-linux-x64.AppImage` + `.sha256`, relay-only `DrishtiRelay-linux-x64.tar.gz` + `.sha256`, attach to the GitHub release. Tag version is stamped into the app build.
+- See [docs/BUILD_AND_CI.md](docs/BUILD_AND_CI.md) for details and the release checklist.
+
+## 9. Status checklist
+
+### Phase 0 — Skeleton
+- [x] Create repo, git identity, license/attribution, gitignore/attributes, CMake root
+- [x] Docs first: README, AGENTS.md, docs/* (see below)
+- [x] Build skeleton: core/platform/server/app/tests targets compile
+
+### Phase 1 — Core (crypto, protocol, transports, services)
+- [x] SRP-6a (OpenSSL BIGNUM), SecureChannel (AES-256-GCM + HKDF), OneTimeCode
+- [x] Packet codecs (kinds 1–6), ControlMessage JSON, Chat/Audio/Clipboard/FileTransfer rules
+- [x] TcpTransport framing, RelayClient + RelaySessionTransport, UdpTransport (DRU1), P2PNegotiator
+- [x] SessionHandshake host/controller state machines, view-only negotiation
+- [x] HostService, HostSessionRunner, ControllerService (loopback-integration tested)
+- [x] AppSettings/SettingsStore (XDG), LanDiscovery, EndpointParser, AudioPcmConverter
+
+### Phase 2 — Server
+- [x] RelayHub + WebSocket endpoints + healthz/info/landing/favicon
+- [x] Pause mode + loopback control endpoint + UDP reflector (DRR1/DRA1)
+
+### Phase 3 — Linux platform layer
+- [x] LinuxPaths, LinuxSession, XdgAutostart
+- [x] X11 capture (monitors/cursor/resize/JPEG/hash), X11 XTest input + VK mapping
+- [x] LinuxClipboard (QClipboard text/PNG/uri-list)
+- [x] PulseAudio capture/playback, AudioPcmConverter wiring
+- [x] Wayland portal capture + uinput input (best-effort, graceful unavailability)
+
+### Phase 4 — App (Qt Widgets)
+- [x] MainWindow shell + five pages, QSS dark/light theme, vector icons
+- [x] Consent dialog, ViewerWindow (presets, stats, fullscreen, view-only), HostChatWindow
+- [x] File transfer UI (send/offer/receive/resume), clipboard sync UI, notices
+- [x] Session recorder + player, Recordings card
+- [x] Settings (names, hosting toggles, relay URL, local relay card, unattended, logs, recordings, updates)
+- [x] Linux updater (tar.gz + sha256 + apply-update.sh), LocalRelayManager, XDG autostart toggle
+
+### Phase 5 — Packaging, CI, docs, release
+- [x] scripts/build.sh, relay.sh, package.sh; deploy/ (systemd, desktop entry, udev, Caddy, AppImage)
+- [x] Dockerfile, docker-compose.yml, .dockerignore
+- [x] .github/workflows ci.yml + release.yml
+- [x] README/docs updated to shipped state; push to GitHub once green
+- [ ] Publish v0.1.0 pre-release tag and verify release assets end-to-end
+- [ ] Manual interactive self-test on two machines (Linux⇄Linux and Linux⇄Windows) — blocked on a second machine
+
+### Phase 6 — later
+- [ ] Flatpak packaging, distro packages
+- [ ] Wayland RemoteDesktop (libei) input, portal pointer/keyboard without uinput
+- [ ] IPv6, HTTP proxy, NAT traversal refinements, mid-session P2P fallback
+- [ ] Hardware video encoding, audio compression/bidirectional audio
+- [ ] SPAKE2/Noise upgrade, external security audit
+
+## 10. Coding and testing rules
+
+- C++20; Qt idioms: signals/slots over callbacks, `QString` for text, `QJsonDocument` for control JSON, explicit little-endian codecs for the wire. Header/impl split; `PIMPL` only where helpful.
+- Formatting: `.clang-format` (LLVM-derived, 4-space indent, 120 cols) — run `clang-format` on touched files when available.
+- Memory: no raw `new` outside Qt parented objects; `std::unique_ptr`/`std::shared_ptr`/`QPointer` as appropriate. Avoid blocking the GUI thread — use signals and `QThreadPool`.
+- Security: never log passwords, one-time codes, SRP material, clipboard contents, chat contents, screen contents, or file bytes. All wire parsing must be bounded (limits in `docs/PROTOCOL.md`); reject instead of truncate where upstream rejects.
+- Tests: QtTest, headless (`QT_QPA_PLATFORM=offscreen` when a QApplication is needed). Suite areas mirror section 5. Hardware-gated tests skip unless `DRISHTI_LINUX_E2E=1`.
+- Sample/test names use Indian names (Aarav, Meera, Kabir, Ananya, Rohan, Lakshmi, Chitra, Dhruv, …); device names like `Meera-PC`, `Aarav-Laptop`.
+- Protocol changes must update `docs/PROTOCOL.md` and stay wire-compatible with the Windows edition or bump the protocol version (never without owner approval).
+- UI: pages inside scroll areas, DynamicResource-equivalent QSS variables only (no hard-coded dark-only colors), vector icons via QtSvg resources.
+
+## 11. Notes for the next AI
+
+- Read section 6 + `docs/PROTOCOL.md` before touching the wire; read `docs/LINUX_PLATFORM.md` before touching `src/platform`.
+- The Avalonia-era upstream code (.NET) is the behavioral reference for protocol details — the clone at `/tmp/opencode/drishti-remote-ref` (or fetch it fresh) mirrors the Windows implementation; when in doubt about a wire detail, check it there and mirror the behavior exactly.
+- The app can be smoke-run locally on this Wayland/XWayland machine; rely on headless logic/view-model tests for UI behavior.
+- Wayland portal capture and uinput input are best-effort: always code the "not available" path first, log the reason, and keep the session usable without the capability (matching upstream's behavior for missing audio).
+- Update this file (status, decisions, commands) in the same commit as the change it describes.
+- Do not run heavy packaging/AppImage/Docker builds locally; let CI do them.
