@@ -1,0 +1,750 @@
+#include "core/crypto/one_time_code.h"
+#include "core/crypto/secure_channel.h"
+#include "core/crypto/srp.h"
+#include "core/net/endpoint_parser.h"
+#include "core/net/lan_discovery.h"
+#include "core/platform/abstractions.h"
+#include "core/platform/audio_pcm_converter.h"
+#include "core/protocol/guid.h"
+#include "core/protocol/packets.h"
+#include "core/protocol/rules.h"
+#include "core/services/controller_service.h"
+#include "core/services/host_options.h"
+#include "core/services/host_service.h"
+#include "core/session/handshake.h"
+#include "core/session/secure_session.h"
+#include "core/storage/app_settings.h"
+#include "core/storage/settings_store.h"
+#include "core/transport/p2p_negotiator.h"
+#include "core/transport/tcp_transport.h"
+#include "core/transport/transport.h"
+#include "core/transport/udp_transport.h"
+
+#include <QDir>
+#include <QFile>
+#include <QHostAddress>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSignalSpy>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QTimer>
+#include <QUdpSocket>
+#include <QtEndian>
+
+using namespace drishti;
+
+namespace {
+
+class FakeScreen : public IScreenCapture {
+public:
+    QList<DisplayInfo> displays() override
+    {
+        DisplayInfo d;
+        d.index = 0;
+        d.name = QStringLiteral("Display 1");
+        d.width = 64;
+        d.height = 48;
+        d.primary = true;
+        return {d};
+    }
+    bool capture(const DisplayInfo &display, int jpegQuality, double scale, bool includeCursor,
+                 CapturedScreen &out) override
+    {
+        Q_UNUSED(includeCursor);
+        ++captures;
+        out.width = qMax(1, static_cast<int>(display.width * scale));
+        out.height = qMax(1, static_cast<int>(display.height * scale));
+        out.x = 0;
+        out.y = 0;
+        out.jpeg = QByteArrayLiteral("fake-jpeg-") + QByteArray::number(jpegQuality);
+        out.frameHash = captures;
+        return true;
+    }
+    int captures = 0;
+};
+
+class FakeInput : public IInputSink {
+public:
+    void mouseMove(double x, double y, const DisplayInfo &) override
+    {
+        lastNx = x;
+        lastNy = y;
+        ++moves;
+    }
+    void mouseButton(const QString &button, bool down, double x, double y, const DisplayInfo &) override
+    {
+        lastButton = button;
+        lastDown = down;
+        lastNx = x;
+        lastNy = y;
+        ++buttons;
+    }
+    void mouseWheel(int delta) override
+    {
+        lastWheel = delta;
+        ++wheels;
+    }
+    void key(int virtualKey, bool down, bool extended) override
+    {
+        lastVk = virtualKey;
+        lastDown = down;
+        lastExtended = extended;
+        ++keys;
+    }
+    void text(const QString &value) override
+    {
+        lastText = value;
+        ++texts;
+    }
+    double lastNx = 0.0;
+    double lastNy = 0.0;
+    QString lastButton;
+    bool lastDown = false;
+    int lastWheel = 0;
+    int lastVk = 0;
+    bool lastExtended = false;
+    QString lastText;
+    int moves = 0;
+    int buttons = 0;
+    int wheels = 0;
+    int keys = 0;
+    int texts = 0;
+};
+
+class FakeClipboard : public IClipboardAccess {
+public:
+    QString text() override { return m_text; }
+    bool setText(const QString &value) override
+    {
+        m_text = value;
+        ++textSets;
+        return true;
+    }
+    QByteArray imagePng() override { return m_png; }
+    bool setImagePng(const QByteArray &png) override
+    {
+        m_png = png;
+        ++imageSets;
+        return true;
+    }
+    QStringList files() override { return m_files; }
+    bool setFiles(const QStringList &paths) override
+    {
+        m_files = paths;
+        return true;
+    }
+    void setTextExternal(const QString &value) { m_text = value; }
+    QString m_text;
+    QByteArray m_png;
+    QStringList m_files;
+    int textSets = 0;
+    int imageSets = 0;
+};
+
+} // namespace
+
+class CoreTest : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase()
+    {
+        qRegisterMetaType<drishti::TransportFrame>("drishti::TransportFrame");
+        qRegisterMetaType<drishti::HostHandshakeResult>("drishti::HostHandshakeResult");
+        qRegisterMetaType<drishti::ControllerHandshakeResult>("drishti::ControllerHandshakeResult");
+        qRegisterMetaType<drishti::SessionPacket>("drishti::SessionPacket");
+        qRegisterMetaType<drishti::ActiveHostSession>("drishti::ActiveHostSession");
+        qRegisterMetaType<drishti::HostFileOffer>("drishti::HostFileOffer");
+        qRegisterMetaType<drishti::ConsentPrompt *>("drishti::ConsentPrompt*");
+    }
+
+    void endpointParser()
+    {
+        QString host;
+        int port = 0;
+        QVERIFY(EndpointParser::tryParseDirectAddress(QStringLiteral("192.168.1.20"), 47821, host, port));
+        QCOMPARE(host, QStringLiteral("192.168.1.20"));
+        QCOMPARE(port, 47821);
+        QVERIFY(EndpointParser::tryParseDirectAddress(QStringLiteral("tcp://meera-pc.example:47900"), 47821, host,
+                                                      port));
+        QCOMPARE(host, QStringLiteral("meera-pc.example"));
+        QCOMPARE(port, 47900);
+        QVERIFY(EndpointParser::tryParseDirectAddress(QStringLiteral("[fe80::1]:5000"), 47821, host, port));
+        QCOMPARE(port, 5000);
+        QVERIFY(!EndpointParser::tryParseDirectAddress(QStringLiteral(""), 47821, host, port));
+        QVERIFY(!EndpointParser::tryParseDirectAddress(QStringLiteral("host:notaport"), 47821, host, port));
+        QVERIFY(!EndpointParser::tryParseDirectAddress(QStringLiteral("host:70000"), 47821, host, port));
+
+        QUrl url;
+        QVERIFY(EndpointParser::tryNormalizeRelayUrl(QStringLiteral("http://relay.example:47800"), url));
+        QCOMPARE(url.scheme(), QStringLiteral("ws"));
+        QVERIFY(EndpointParser::tryNormalizeRelayUrl(QStringLiteral("https://relay.example"), url));
+        QCOMPARE(url.scheme(), QStringLiteral("wss"));
+        QVERIFY(EndpointParser::tryNormalizeRelayUrl(QStringLiteral("relay.example:47800"), url));
+        QCOMPARE(url.scheme(), QStringLiteral("ws"));
+        QVERIFY(!EndpointParser::tryNormalizeRelayUrl(QStringLiteral("ftp://relay.example"), url));
+        QVERIFY(!EndpointParser::tryNormalizeRelayUrl(QString(), url));
+    }
+
+    void tcpTransportFraming()
+    {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        TcpTransport *client = TcpTransport::connectToHost(QStringLiteral("127.0.0.1"), server.serverPort());
+        QVERIFY(server.waitForNewConnection(3000));
+        QTcpSocket *serverSocket = server.nextPendingConnection();
+        QVERIFY(serverSocket);
+        TcpTransport *peer = TcpTransport::fromConnectedSocket(serverSocket);
+        QTRY_VERIFY(client->isOpen());
+        QTRY_VERIFY(peer->isOpen());
+
+        QSignalSpy clientSpy(client, &Transport::frameReceived);
+        QSignalSpy peerSpy(peer, &Transport::frameReceived);
+        QVERIFY(client->sendText(QStringLiteral("नमस्ते Aarav")));
+        QVERIFY(peer->sendBinary(QByteArray::fromHex("00ff10aa")));
+        QVERIFY(peer->sendText(QString(5000, QLatin1Char('x'))));
+        QTRY_COMPARE(peerSpy.count(), 1);
+        QTRY_COMPARE(clientSpy.count(), 2);
+        const auto first = qvariant_cast<TransportFrame>(peerSpy.at(0).at(0));
+        QCOMPARE(first.kind, TransportFrame::Kind::Text);
+        QCOMPARE(first.text, QStringLiteral("नमस्ते Aarav"));
+        const auto binaryFrame = qvariant_cast<TransportFrame>(clientSpy.at(0).at(0));
+        QCOMPARE(binaryFrame.kind, TransportFrame::Kind::Binary);
+        QCOMPARE(binaryFrame.binary, QByteArray::fromHex("00ff10aa"));
+        const auto second = qvariant_cast<TransportFrame>(clientSpy.at(1).at(0));
+        QCOMPARE(second.kind, TransportFrame::Kind::Text);
+        QCOMPARE(second.text.size(), 5000);
+        client->close();
+        peer->close();
+        delete client;
+        delete peer;
+    }
+
+    void handshakeSuccessAndEncryptedMessages()
+    {
+        MemoryTransport *a = nullptr;
+        MemoryTransport *b = nullptr;
+        MemoryTransport::createPair(a, b);
+
+        HostAuthOptions options;
+        options.allowAttended = true;
+        options.oneTimeCodeProvider = []() { return QStringLiteral("ABCD2345"); };
+        bool approved = false;
+        SessionHandshake *host = SessionHandshake::acceptAsHost(
+            a, options, [&approved](const AuthContext &ctx, std::function<void(bool)> decision) {
+                QCOMPARE(ctx.authMode, QStringLiteral("code"));
+                QCOMPARE(ctx.controllerName, QStringLiteral("Aarav-Laptop"));
+                approved = true;
+                decision(true);
+            });
+        auto *controller = SessionHandshake::connectAsController(b, QStringLiteral("ABCD-2345"),
+                                                                 QStringLiteral("code"),
+                                                                 QStringLiteral("Aarav-Laptop"), true);
+        HostHandshakeResult hostResult;
+        ControllerHandshakeResult controllerResult;
+        connect(host, &SessionHandshake::hostFinished, this,
+                [&hostResult](const HostHandshakeResult &r) { hostResult = r; });
+        connect(controller, &SessionHandshake::controllerFinished, this,
+                [&controllerResult](const ControllerHandshakeResult &r) { controllerResult = r; });
+        QTRY_VERIFY(hostResult.success);
+        QTRY_VERIFY(controllerResult.success);
+        QVERIFY(approved);
+        QVERIFY(hostResult.session);
+        QVERIFY(controllerResult.session);
+        QVERIFY(controllerResult.viewOnly);
+        QCOMPARE(hostResult.controllerName, QStringLiteral("Aarav-Laptop"));
+
+        QSignalSpy hostPackets(hostResult.session.get(), &SecureSession::packetReceived);
+        ControlMessage msg;
+        msg.type = QStringLiteral("chat");
+        msg.chatText = QStringLiteral("Namaste from Meera");
+        QVERIFY(controllerResult.session->sendControl(msg));
+        QTRY_COMPARE(hostPackets.count(), 1);
+        const auto packet = qvariant_cast<SessionPacket>(hostPackets.at(0).at(0));
+        QCOMPARE(packet.type, SessionPacket::Type::Control);
+        QCOMPARE(packet.controlMessage.chatText, QStringLiteral("Namaste from Meera"));
+
+        // Tampered ciphertext must close the session with a security error.
+        QSignalSpy closedSpy(hostResult.session.get(), &SecureSession::closed);
+        TransportFrame bogus;
+        bogus.kind = TransportFrame::Kind::Binary;
+        bogus.binary = QByteArray(40, '\x7f');
+        emit b->frameReceived(bogus);
+        QTRY_VERIFY(closedSpy.count() >= 1);
+        delete a;
+        delete b;
+    }
+
+    void handshakeFailures()
+    {
+        // Wrong secret.
+        {
+            MemoryTransport *a = nullptr;
+            MemoryTransport *b = nullptr;
+            MemoryTransport::createPair(a, b);
+            HostAuthOptions options;
+            options.oneTimeCodeProvider = []() { return QStringLiteral("ABCD2345"); };
+            SessionHandshake *host = SessionHandshake::acceptAsHost(
+                a, options, [](const AuthContext &, std::function<void(bool)> decision) { decision(true); });
+            auto *controller = SessionHandshake::connectAsController(b, QStringLiteral("ZZZZ9999"),
+                                                                     QStringLiteral("code"),
+                                                                     QStringLiteral("Kabir"));
+            HostHandshakeResult hostResult;
+            ControllerHandshakeResult controllerResult;
+            connect(host, &SessionHandshake::hostFinished, this,
+                    [&hostResult](const HostHandshakeResult &r) { hostResult = r; });
+            connect(controller, &SessionHandshake::controllerFinished, this,
+                    [&controllerResult](const ControllerHandshakeResult &r) { controllerResult = r; });
+            QTRY_VERIFY_WITH_TIMEOUT(!hostResult.errorCode.isEmpty() && !controllerResult.errorCode.isEmpty(), 3000);
+            QVERIFY(!hostResult.success);
+            QVERIFY(!controllerResult.success);
+            QCOMPARE(controllerResult.errorCode, QStringLiteral("auth_failed"));
+            QCOMPARE(hostResult.errorCode, QStringLiteral("auth_failed"));
+            delete a;
+            delete b;
+        }
+        // Denied approval.
+        {
+            MemoryTransport *a = nullptr;
+            MemoryTransport *b = nullptr;
+            MemoryTransport::createPair(a, b);
+            HostAuthOptions options;
+            options.oneTimeCodeProvider = []() { return QStringLiteral("ABCD2345"); };
+            SessionHandshake *host = SessionHandshake::acceptAsHost(
+                a, options, [](const AuthContext &, std::function<void(bool)> decision) { decision(false); });
+            auto *controller = SessionHandshake::connectAsController(b, QStringLiteral("ABCD2345"),
+                                                                     QStringLiteral("code"),
+                                                                     QStringLiteral("Ananya"));
+            HostHandshakeResult hostResult;
+            ControllerHandshakeResult controllerResult;
+            connect(host, &SessionHandshake::hostFinished, this,
+                    [&hostResult](const HostHandshakeResult &r) { hostResult = r; });
+            connect(controller, &SessionHandshake::controllerFinished, this,
+                    [&controllerResult](const ControllerHandshakeResult &r) { controllerResult = r; });
+            QTRY_VERIFY_WITH_TIMEOUT(!controllerResult.errorCode.isEmpty() && !hostResult.errorCode.isEmpty(), 3000);
+            QVERIFY(!controllerResult.success && !hostResult.success);
+            QCOMPARE(controllerResult.errorCode, QStringLiteral("rejected"));
+            QCOMPARE(hostResult.errorCode, QStringLiteral("rejected"));
+            delete a;
+            delete b;
+        }
+        // Unattended password succeeds without approval and without attended code.
+        {
+            MemoryTransport *a = nullptr;
+            MemoryTransport *b = nullptr;
+            MemoryTransport::createPair(a, b);
+            const SrpVerifier verifier = Srp::createVerifier(Srp::kDefaultIdentity,
+                                                             QStringLiteral("Meera-password-42"));
+            HostAuthOptions options;
+            options.allowAttended = false;
+            options.allowUnattended = true;
+            options.unattendedVerifier = verifier;
+            bool approvalCalled = false;
+            SessionHandshake *host = SessionHandshake::acceptAsHost(
+                a, options, [&approvalCalled](const AuthContext &, std::function<void(bool)> decision) {
+                    approvalCalled = true;
+                    decision(true);
+                });
+            auto *controller = SessionHandshake::connectAsController(b, QStringLiteral("Meera-password-42"),
+                                                                     QStringLiteral("password"),
+                                                                     QStringLiteral("Rohan"));
+            HostHandshakeResult hostResult;
+            ControllerHandshakeResult controllerResult;
+            connect(host, &SessionHandshake::hostFinished, this,
+                    [&hostResult](const HostHandshakeResult &r) { hostResult = r; });
+            connect(controller, &SessionHandshake::controllerFinished, this,
+                    [&controllerResult](const ControllerHandshakeResult &r) { controllerResult = r; });
+            QTRY_VERIFY(hostResult.success && controllerResult.success);
+            QVERIFY(hostResult.isUnattended);
+            QVERIFY(!approvalCalled);
+            delete a;
+            delete b;
+        }
+        // Attended disabled and unattended not configured.
+        {
+            MemoryTransport *a = nullptr;
+            MemoryTransport *b = nullptr;
+            MemoryTransport::createPair(a, b);
+            HostAuthOptions options;
+            options.allowAttended = false;
+            options.allowUnattended = false;
+            SessionHandshake *host = SessionHandshake::acceptAsHost(
+                a, options, [](const AuthContext &, std::function<void(bool)> decision) { decision(true); });
+            auto *controller = SessionHandshake::connectAsController(b, QStringLiteral("ABCD2345"),
+                                                                     QStringLiteral("code"),
+                                                                     QStringLiteral("Lakshmi"));
+            HostHandshakeResult hostResult;
+            ControllerHandshakeResult controllerResult;
+            connect(host, &SessionHandshake::hostFinished, this,
+                    [&hostResult](const HostHandshakeResult &r) { hostResult = r; });
+            connect(controller, &SessionHandshake::controllerFinished, this,
+                    [&controllerResult](const ControllerHandshakeResult &r) { controllerResult = r; });
+            QTRY_VERIFY_WITH_TIMEOUT(!controllerResult.errorCode.isEmpty() && !hostResult.errorCode.isEmpty(), 3000);
+            QVERIFY(!controllerResult.success && !hostResult.success);
+            QCOMPARE(controllerResult.errorCode, QStringLiteral("connections_disabled"));
+            QCOMPARE(hostResult.errorCode, QStringLiteral("connections_disabled"));
+            delete a;
+            delete b;
+        }
+    }
+
+    void lanDiscoveryLoopback()
+    {
+        // Use an uncommon port to avoid clashing with a running instance.
+        const int port = 47835;
+        LanDiscoveryListener listener(QStringLiteral("000000000"), port);
+        listener.start();
+        LanDiscoveryAnnouncer announcer(QStringLiteral("123456789"), QStringLiteral("Meera-PC"), 47821,
+                                       QStringLiteral("0.1.0"), QStringLiteral("linux"), port);
+        announcer.start();
+        QTRY_VERIFY_WITH_TIMEOUT(!listener.devices().isEmpty(), 4000);
+        const auto devices = listener.devices();
+        QCOMPARE(devices.at(0).deviceId, QStringLiteral("123456789"));
+        QCOMPARE(devices.at(0).directPort, 47821);
+        QCOMPARE(devices.at(0).name, QStringLiteral("Meera-PC"));
+        announcer.stop();
+        listener.stop();
+    }
+
+    void udpTransportRoundTrip()
+    {
+        auto *s1 = new QUdpSocket(this);
+        auto *s2 = new QUdpSocket(this);
+        QVERIFY(s1->bind(QHostAddress::LocalHost, 0));
+        QVERIFY(s2->bind(QHostAddress::LocalHost, 0));
+        const quint64 token = 0x0102030405060708ULL;
+        const quint16 port1 = s1->localPort();
+        const quint16 port2 = s2->localPort();
+        auto *t1 = new UdpTransport(s1, QHostAddress::LocalHost, port2, token);
+        auto *t2 = new UdpTransport(s2, QHostAddress::LocalHost, port1, token);
+        t1->setParent(nullptr);
+        t2->setParent(nullptr);
+        QSignalSpy spy1(t1, &Transport::frameReceived);
+        QSignalSpy spy2(t2, &Transport::frameReceived);
+        QVERIFY(t1->sendText(QStringLiteral("hello udp")));
+        QVERIFY(t1->sendBinary(QByteArray(5000, 'z')));
+        QVERIFY(t2->sendText(QStringLiteral("reply")));
+        QTRY_COMPARE_WITH_TIMEOUT(spy2.count(), 2, 4000);
+        QTRY_COMPARE_WITH_TIMEOUT(spy1.count(), 1, 4000);
+        const auto textFrame = qvariant_cast<TransportFrame>(spy2.at(0).at(0));
+        QCOMPARE(textFrame.text, QStringLiteral("hello udp"));
+        const auto binFrame = qvariant_cast<TransportFrame>(spy2.at(1).at(0));
+        QCOMPARE(binFrame.binary, QByteArray(5000, 'z'));
+        QCOMPARE(qvariant_cast<TransportFrame>(spy1.at(0).at(0)).text, QStringLiteral("reply"));
+        t1->close();
+        t2->close();
+        delete t1;
+        delete t2;
+    }
+
+    void settingsStoreRoundTripAndCorruptBackup()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        SettingsStore store(dir.filePath(QStringLiteral("config")));
+        AppSettings fresh = store.load();
+        QVERIFY(AppSettings::isValidDeviceId(fresh.deviceId));
+        QVERIFY(fresh.deviceId != QStringLiteral("000000000"));
+        QVERIFY(QFile::exists(store.filePath()));
+
+        fresh.displayName = QStringLiteral("Meera-PC");
+        fresh.directPort = 47999;
+        fresh.defaultJpegQuality = 500; // normalized to 95 on save
+        fresh.theme = QStringLiteral("Light");
+        fresh.setUnattendedPassword(QStringLiteral("secret-pass"));
+        QVERIFY(fresh.unattendedVerifierValue().isValid());
+        SavedDevice device;
+        device.deviceId = QStringLiteral("123456789");
+        device.name = QStringLiteral("Aarav-Laptop");
+        device.mode = QStringLiteral("relay");
+        fresh.savedDevices.append(device);
+        SavedDevice duplicate = device;
+        duplicate.name = QStringLiteral("duplicate");
+        fresh.savedDevices.append(duplicate);
+        for (int i = 0; i < 120; ++i) {
+            SessionHistoryEntry entry;
+            entry.id = guidKey(newGuid());
+            entry.peerName = QStringLiteral("Peer %1").arg(i);
+            fresh.history.append(entry);
+        }
+        QVERIFY(store.save(fresh));
+
+        AppSettings loaded;
+        QVERIFY(SettingsStore::parseFile(store.filePath(), loaded));
+        loaded.normalize();
+        QCOMPARE(loaded.displayName, QStringLiteral("Meera-PC"));
+        QCOMPARE(loaded.defaultJpegQuality, 95);
+        QCOMPARE(loaded.directPort, 47999);
+        QCOMPARE(loaded.theme, QStringLiteral("Light"));
+        QVERIFY(loaded.unattendedVerifierValue().isValid());
+        QCOMPARE(loaded.savedDevices.size(), 1);
+        QCOMPARE(loaded.history.size(), 100);
+        const AppSettings reloaded = store.load();
+        QCOMPARE(reloaded.deviceId, fresh.deviceId);
+        QVERIFY(reloaded.unattendedEnabled);
+
+        // Unattended password verification round-trip.
+        const SrpVerifier verifier = reloaded.unattendedVerifierValue();
+        QVERIFY(Srp::verifySecret(verifier, Srp::kDefaultIdentity, QStringLiteral("secret-pass")));
+
+        // Corrupt file gets backed up and replaced by defaults.
+        {
+            QFile bad(store.filePath());
+            QVERIFY(bad.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            bad.write("{not-json");
+        }
+        const AppSettings recovered = store.load();
+        QVERIFY(AppSettings::isValidDeviceId(recovered.deviceId));
+        const QStringList backups = QDir(store.directoryPath())
+                                        .entryList({QStringLiteral("settings.corrupt.*.json")}, QDir::Files);
+        QVERIFY(!backups.isEmpty());
+    }
+
+    void audioPcmConverterPassThroughAndDownsample()
+    {
+        AudioInputFormat in;
+        in.sampleRate = 48000;
+        in.channels = 2;
+        in.bitsPerSample = 16;
+        AudioPcmConverter converter(in);
+        QByteArray pcm;
+        for (int i = 0; i < 100; ++i) {
+            pcm.append(static_cast<char>(0x00));
+            pcm.append(static_cast<char>(0x40)); // left = 0x4000
+            pcm.append(static_cast<char>(0x00));
+            pcm.append(static_cast<char>(0x00)); // right = 0
+        }
+        const QByteArray out = converter.convert(pcm);
+        QVERIFY(out.size() >= 380 && out.size() <= 400);
+        QCOMPARE(out.size() % 4, 0);
+        const qint16 left = qFromLittleEndian<qint16>(reinterpret_cast<const uchar *>(out.constData()));
+        const qint16 right = qFromLittleEndian<qint16>(reinterpret_cast<const uchar *>(out.constData() + 2));
+        QCOMPARE(left, static_cast<qint16>(0x4000));
+        QCOMPARE(right, static_cast<qint16>(0));
+
+        AudioInputFormat down;
+        down.sampleRate = 96000;
+        down.channels = 1;
+        down.bitsPerSample = 32;
+        down.isFloat = true;
+        AudioPcmConverter ds(down);
+        QByteArray floatPcm;
+        for (int i = 0; i < 100; ++i) {
+            const float sample = 0.5f;
+            floatPcm.append(reinterpret_cast<const char *>(&sample), 4);
+        }
+        const QByteArray dsOut = ds.convert(floatPcm);
+        QVERIFY(qAbs(dsOut.size() - 200) <= 8); // ~50 frames * 4 bytes
+        const qint16 dsLeft = qFromLittleEndian<qint16>(reinterpret_cast<const uchar *>(dsOut.constData()));
+        const qint16 dsRight = qFromLittleEndian<qint16>(reinterpret_cast<const uchar *>(dsOut.constData() + 2));
+        QVERIFY(qAbs(dsLeft - 16384) < 50);
+        QCOMPARE(dsLeft, dsRight);
+    }
+
+    void hostControllerDirectIntegration()
+    {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const int port = probe.serverPort();
+        probe.close();
+
+        FakeScreen screen;
+        FakeInput input;
+        FakeClipboard clipboard;
+        clipboard.setTextExternal(QStringLiteral("host clipboard initial"));
+
+        HostOptions hostOptions;
+        hostOptions.deviceId = QStringLiteral("123456789");
+        hostOptions.displayName = QStringLiteral("Meera-PC");
+        hostOptions.directPort = port;
+        hostOptions.listenAddress = QStringLiteral("127.0.0.1");
+        hostOptions.enableRelay = false;
+        hostOptions.enableLanDiscovery = false;
+        hostOptions.enableP2P = false;
+        hostOptions.screen = &screen;
+        hostOptions.input = &input;
+        hostOptions.clipboard = &clipboard;
+        hostOptions.receivedFilesDirectory = tempDir.filePath(QStringLiteral("received"));
+        hostOptions.defaultMaxFps = 30;
+
+        HostService host(hostOptions);
+        int promptCount = 0;
+        connect(&host, &HostService::consentRequested, this, [&promptCount](ConsentPrompt *prompt) {
+            ++promptCount;
+            QTimer::singleShot(10, prompt, &ConsentPrompt::allow);
+        });
+        QSignalSpy sessionAdded(&host, &HostService::sessionAdded);
+        host.start();
+        QVERIFY(host.status().directListening);
+        QVERIFY(host.status().running);
+        QVERIFY(host.securityCode().size() == 9);
+
+        FakeClipboard controllerClipboard;
+        ControllerOptions controllerOptions;
+        controllerOptions.controllerName = QStringLiteral("Aarav-Laptop");
+        controllerOptions.enableP2P = false;
+        controllerOptions.clipboard = &controllerClipboard;
+        controllerOptions.receivedFilesDirectory = tempDir.filePath(QStringLiteral("controller-received"));
+        ControllerService controller(controllerOptions);
+        QSignalSpy connectedSpy(&controller, &ControllerService::connected);
+        QSignalSpy frameSpy(&controller, &ControllerService::videoFrameReceived);
+        QSignalSpy controllerChatSpy(&controller, &ControllerService::chatMessageReceived);
+        QSignalSpy hostChatSpy(&host, &HostService::sessionChatMessage);
+        QSignalSpy clippedSpy(&controller, &ControllerService::clipboardTextReceived);
+
+        controller.connectDirect(QStringLiteral("127.0.0.1"), port, host.securityCode(),
+                                 QStringLiteral("code"), false);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.isConnected(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(promptCount == 1, 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(sessionAdded.count(), 1, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(frameSpy.count() > 0, 3000);
+        QCOMPARE(controller.transportKind(), TransportKind::DirectTcp);
+        QVERIFY(controller.sessionInfo().supportsClipboard);
+        QVERIFY(!controller.sessionInfo().viewOnly);
+        QVERIFY(!controller.sessionInfo().displays.isEmpty());
+
+        const QString sessionId = sessionAdded.at(0).at(0).value<ActiveHostSession>().id;
+        QVERIFY(!sessionId.isEmpty());
+
+        // Input.
+        QVERIFY(controller.sendMouseMove(0.25, 0.75));
+        QTRY_COMPARE_WITH_TIMEOUT(input.moves, 1, 2000);
+        QCOMPARE(input.lastNx, 0.25);
+        QCOMPARE(input.lastNy, 0.75);
+        QVERIFY(controller.sendMouseButton(QStringLiteral("left"), true, 0.25, 0.75));
+        QTRY_COMPARE_WITH_TIMEOUT(input.buttons, 1, 2000);
+        QCOMPARE(input.lastButton, QStringLiteral("left"));
+        QVERIFY(controller.sendMouseWheel(120));
+        QTRY_COMPARE_WITH_TIMEOUT(input.wheels, 1, 2000);
+        QCOMPARE(input.lastWheel, 120);
+        QVERIFY(controller.sendKey(0x41, true, false));
+        QTRY_COMPARE_WITH_TIMEOUT(input.keys, 1, 2000);
+        QCOMPARE(input.lastVk, 0x41);
+        QVERIFY(controller.sendText(QStringLiteral("नमस्ते")));
+        QTRY_COMPARE_WITH_TIMEOUT(input.texts, 1, 2000);
+        QCOMPARE(input.lastText, QStringLiteral("नमस्ते"));
+
+        // Chat both ways.
+        QVERIFY(controller.sendChat(QStringLiteral("Hello Meera")));
+        QTRY_COMPARE_WITH_TIMEOUT(hostChatSpy.count(), 1, 2000);
+        QCOMPARE(hostChatSpy.at(0).at(1).toString(), QStringLiteral("Hello Meera"));
+        QVERIFY(host.sendChat(sessionId, QStringLiteral("Namaste Aarav")));
+        QTRY_COMPARE_WITH_TIMEOUT(controllerChatSpy.count(), 1, 2000);
+        QCOMPARE(controllerChatSpy.at(0).at(0).toString(), QStringLiteral("Namaste Aarav"));
+        QString chatError;
+        QVERIFY(!controller.sendChat(QString(), &chatError));
+        QVERIFY(!chatError.isEmpty());
+
+        // Clipboard host -> controller (poll interval ~700 ms) and controller -> host.
+        QTRY_VERIFY_WITH_TIMEOUT(clippedSpy.count() > 0, 4000);
+        QCOMPARE(controllerClipboard.text(), QStringLiteral("host clipboard initial"));
+        controllerClipboard.setTextExternal(QStringLiteral("from controller"));
+        QTRY_COMPARE_WITH_TIMEOUT(clipboard.text(), QStringLiteral("from controller"), 4000);
+
+        // Controller -> host file transfer.
+        const QString sendPath = tempDir.filePath(QStringLiteral("Aarav-notes.txt"));
+        {
+            QFile f(sendPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QByteArray(70000, 'q'));
+        }
+        QSignalSpy fileReceivedSpy(&host, &HostService::sessionFileReceived);
+        QString fileError;
+        QVERIFY2(controller.sendFile(sendPath, &fileError), qPrintable(fileError));
+        QTRY_COMPARE_WITH_TIMEOUT(fileReceivedSpy.count(), 1, 5000);
+        const QString receivedPath = fileReceivedSpy.at(0).at(1).toString();
+        QVERIFY(QFile::exists(receivedPath));
+        QCOMPARE(QFileInfo(receivedPath).size(), 70000);
+
+        // Host -> controller file offer with accept.
+        const QString hostFilePath = tempDir.filePath(QStringLiteral("Meera-photo.bin"));
+        {
+            QFile f(hostFilePath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QByteArray(90000, 'h'));
+        }
+        QSignalSpy offerSpy(&controller, &ControllerService::hostFileOfferReceived);
+        QSignalSpy controllerReceivedSpy(&controller, &ControllerService::fileReceived);
+        QVERIFY2(host.sendFile(sessionId, hostFilePath, &fileError), qPrintable(fileError));
+        QTRY_COMPARE_WITH_TIMEOUT(offerSpy.count(), 1, 3000);
+        const auto offer = qvariant_cast<HostFileOffer>(offerSpy.at(0).at(0));
+        QCOMPARE(offer.fileName, QStringLiteral("Meera-photo.bin"));
+        QVERIFY(controller.respondToHostFileOffer(offer.transferId, true, &fileError));
+        QTRY_COMPARE_WITH_TIMEOUT(controllerReceivedSpy.count(), 1, 5000);
+        const QString cPath = controllerReceivedSpy.at(0).at(0).toString();
+        QVERIFY(QFile::exists(cPath));
+        QCOMPARE(QFileInfo(cPath).size(), 90000);
+
+        controller.disconnectFromHost();
+        QTRY_COMPARE_WITH_TIMEOUT(sessionAdded.count(), 1, 1000);
+        host.stop();
+        QVERIFY(!host.isRunning());
+    }
+
+    void hostRejectsWrongCodeAndViewOnlyNegotiation()
+    {
+        QTemporaryDir tempDir;
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const int port = probe.serverPort();
+        probe.close();
+
+        FakeScreen screen;
+        FakeInput input;
+        FakeClipboard clipboard;
+        HostOptions hostOptions;
+        hostOptions.deviceId = QStringLiteral("987654321");
+        hostOptions.displayName = QStringLiteral("Kabir-PC");
+        hostOptions.directPort = port;
+        hostOptions.listenAddress = QStringLiteral("127.0.0.1");
+        hostOptions.enableRelay = false;
+        hostOptions.enableLanDiscovery = false;
+        hostOptions.enableP2P = false;
+        hostOptions.screen = &screen;
+        hostOptions.input = &input;
+        hostOptions.clipboard = &clipboard;
+        hostOptions.receivedFilesDirectory = tempDir.filePath(QStringLiteral("received"));
+        HostService host(hostOptions);
+        bool sawViewOnly = false;
+        connect(&host, &HostService::consentRequested, this,
+                [&sawViewOnly](ConsentPrompt *prompt) {
+                    sawViewOnly = prompt->viewOnly();
+                    QTimer::singleShot(5, prompt, &ConsentPrompt::allow);
+                });
+        host.start();
+
+        ControllerOptions controllerOptions;
+        controllerOptions.controllerName = QStringLiteral("Ananya-Tablet");
+        controllerOptions.enableP2P = false;
+        ControllerService controller(controllerOptions);
+        QSignalSpy failedSpy(&controller, &ControllerService::failed);
+        controller.connectDirect(QStringLiteral("127.0.0.1"), port, QStringLiteral("WRONG234"),
+                                 QStringLiteral("code"), true);
+        QTRY_VERIFY_WITH_TIMEOUT(failedSpy.count() >= 1, 5000);
+        QVERIFY(!controller.isConnected());
+
+        QSignalSpy connectedSpy(&controller, &ControllerService::connected);
+        controller.connectDirect(QStringLiteral("127.0.0.1"), port, host.securityCode(),
+                                 QStringLiteral("code"), true);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.isConnected(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(connectedSpy.count(), 1, 3000);
+        QVERIFY(sawViewOnly);
+        QVERIFY(controller.sessionInfo().viewOnly);
+        QVERIFY(!controller.sendMouseMove(0.5, 0.5));
+        QVERIFY(!controller.sendKey(0x41, true));
+        QVERIFY(!controller.sendText(QStringLiteral("blocked")));
+        QCOMPARE(input.moves, 0);
+        QCOMPARE(input.keys, 0);
+
+        controller.disconnectFromHost();
+        host.stop();
+    }
+};
+
+QTEST_MAIN(CoreTest)
+#include "tst_core.moc"

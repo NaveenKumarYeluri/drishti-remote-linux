@@ -191,25 +191,25 @@ ctest --test-dir build --output-on-failure
 - [x] Pause mode + loopback control endpoint + UDP reflector (DRR1/DRA1)
 
 ### Phase 3 — Linux platform layer
-- [x] LinuxPaths, LinuxSession, XdgAutostart
-- [x] X11 capture (monitors/cursor/resize/JPEG/hash), X11 XTest input + VK mapping
-- [x] LinuxClipboard (QClipboard text/PNG/uri-list)
-- [x] PulseAudio capture/playback, AudioPcmConverter wiring
-- [x] Wayland portal capture + uinput input (best-effort, graceful unavailability)
+- [ ] LinuxPaths, LinuxSession, XdgAutostart
+- [ ] X11 capture (monitors/cursor/resize/JPEG/hash), X11 XTest input + VK mapping
+- [ ] LinuxClipboard (QClipboard text/PNG/uri-list)
+- [ ] PulseAudio capture/playback, AudioPcmConverter wiring
+- [ ] Wayland portal capture + uinput input (best-effort, graceful unavailability)
 
 ### Phase 4 — App (Qt Widgets)
-- [x] MainWindow shell + five pages, QSS dark/light theme, vector icons
-- [x] Consent dialog, ViewerWindow (presets, stats, fullscreen, view-only), HostChatWindow
-- [x] File transfer UI (send/offer/receive/resume), clipboard sync UI, notices
-- [x] Session recorder + player, Recordings card
-- [x] Settings (names, hosting toggles, relay URL, local relay card, unattended, logs, recordings, updates)
-- [x] Linux updater (tar.gz + sha256 + apply-update.sh), LocalRelayManager, XDG autostart toggle
+- [ ] MainWindow shell + five pages, QSS dark/light theme, vector icons
+- [ ] Consent dialog, ViewerWindow (presets, stats, fullscreen, view-only), HostChatWindow
+- [ ] File transfer UI (send/offer/receive/resume), clipboard sync UI, notices
+- [ ] Session recorder + player, Recordings card
+- [ ] Settings (names, hosting toggles, relay URL, local relay card, unattended, logs, recordings, updates)
+- [ ] Linux updater (tar.gz + sha256 + apply-update.sh), LocalRelayManager, XDG autostart toggle
 
 ### Phase 5 — Packaging, CI, docs, release
-- [x] scripts/build.sh, relay.sh, package.sh; deploy/ (systemd, desktop entry, udev, Caddy, AppImage)
-- [x] Dockerfile, docker-compose.yml, .dockerignore
-- [x] .github/workflows ci.yml + release.yml
-- [x] README/docs updated to shipped state; push to GitHub once green
+- [ ] scripts/build.sh, relay.sh, package.sh; deploy/ (systemd, desktop entry, udev, Caddy, AppImage)
+- [ ] Dockerfile, docker-compose.yml, .dockerignore
+- [ ] .github/workflows ci.yml + release.yml
+- [ ] README/docs updated to shipped state; push to GitHub once green
 - [ ] Publish v0.1.0 pre-release tag and verify release assets end-to-end
 - [ ] Manual interactive self-test on two machines (Linux⇄Linux and Linux⇄Windows) — blocked on a second machine
 
