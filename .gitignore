@@ -1,9 +1,18 @@
 # Build output
+build/
 bin/
 obj/
 artifacts/
 publish/
 out/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+*.o
+*.a
+*.so
+*.so.*
 *.nupkg
 *.snupkg
 
@@ -14,12 +23,11 @@ out/
 *.user
 *.suo
 *.userprefs
-*.DotSettings.user
+.DotSettings.user
 _ReSharper*/
 
-# Local toolchains (the .NET SDK lives in the user's home, never in the repo)
+# Local toolchains
 .tools/
-.dotnet/
 TestResults/
 test-results/
 coverage/
@@ -54,8 +62,6 @@ __pycache__/
 .env
 .env.*
 !.env.example
-appsettings.Local.json
-appsettings.*.local.json
 secrets.json
 *.pfx
 *.p12
