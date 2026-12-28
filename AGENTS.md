@@ -198,12 +198,12 @@ ctest --test-dir build --output-on-failure
 - [x] Wayland portal capture + uinput input (best-effort, graceful unavailability)
 
 ### Phase 4 — App (Qt Widgets)
-- [ ] MainWindow shell + five pages, QSS dark/light theme, vector icons
-- [ ] Consent dialog, ViewerWindow (presets, stats, fullscreen, view-only), HostChatWindow
-- [ ] File transfer UI (send/offer/receive/resume), clipboard sync UI, notices
-- [ ] Session recorder + player, Recordings card
-- [ ] Settings (names, hosting toggles, relay URL, local relay card, unattended, logs, recordings, updates)
-- [ ] Linux updater (tar.gz + sha256 + apply-update.sh), LocalRelayManager, XDG autostart toggle
+- [x] MainWindow shell + five pages, QSS dark/light theme, vector icons
+- [x] Consent dialog, ViewerWindow (presets, stats, fullscreen, view-only), HostChatWindow
+- [x] File transfer UI (send/offer/receive/resume), clipboard sync UI, notices
+- [x] Session recorder + player, Recordings card
+- [x] Settings (names, hosting toggles, relay URL, local relay card, unattended, logs, recordings, updates)
+- [x] Linux updater (tar.gz + sha256 + apply-update.sh), LocalRelayManager, XDG autostart toggle
 
 ### Phase 5 — Packaging, CI, docs, release
 - [ ] scripts/build.sh, relay.sh, package.sh; deploy/ (systemd, desktop entry, udev, Caddy, AppImage)

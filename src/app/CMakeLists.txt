@@ -4,6 +4,8 @@ project(DrishtiRemoteApp VERSION 0.1.0 LANGUAGES CXX)
 
 add_executable(DrishtiRemote
     main.cpp
+    main_window.h
+    main_window.cpp
 )
 
 target_link_libraries(DrishtiRemote PRIVATE
