@@ -1,0 +1,23 @@
+cmake_minimum_required(VERSION 3.22)
+
+project(DrishtiRemoteApp VERSION 0.1.0 LANGUAGES CXX)
+
+add_executable(DrishtiRemote
+    main.cpp
+)
+
+target_link_libraries(DrishtiRemote PRIVATE
+    drishti_core
+    drishti_platform
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Widgets
+    Qt6::Network
+    Qt6::WebSockets
+    Qt6::DBus
+    Qt6::Svg
+)
+
+target_include_directories(DrishtiRemote PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+)

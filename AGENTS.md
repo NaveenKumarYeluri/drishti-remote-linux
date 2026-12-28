@@ -191,11 +191,11 @@ ctest --test-dir build --output-on-failure
 - [x] Pause mode + loopback control endpoint + UDP reflector (DRR1/DRA1)
 
 ### Phase 3 — Linux platform layer
-- [ ] LinuxPaths, LinuxSession, XdgAutostart
-- [ ] X11 capture (monitors/cursor/resize/JPEG/hash), X11 XTest input + VK mapping
-- [ ] LinuxClipboard (QClipboard text/PNG/uri-list)
-- [ ] PulseAudio capture/playback, AudioPcmConverter wiring
-- [ ] Wayland portal capture + uinput input (best-effort, graceful unavailability)
+- [x] LinuxPaths, LinuxSession, XdgAutostart
+- [x] X11 capture (monitors/cursor/resize/JPEG/hash), X11 XTest input + VK mapping
+- [x] LinuxClipboard (QClipboard text/PNG/uri-list)
+- [x] PulseAudio capture/playback, AudioPcmConverter wiring
+- [x] Wayland portal capture + uinput input (best-effort, graceful unavailability)
 
 ### Phase 4 — App (Qt Widgets)
 - [ ] MainWindow shell + five pages, QSS dark/light theme, vector icons
