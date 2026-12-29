@@ -165,7 +165,11 @@ RelayClient::RelayClient(const QString &relayUrl, RelayClientRole role, const QS
     connect(m_socket, &QWebSocket::disconnected, this, &RelayClient::onDisconnected);
     connect(m_socket, &QWebSocket::textMessageReceived, this, &RelayClient::onTextMessageReceived);
     connect(m_socket, &QWebSocket::binaryMessageReceived, this, &RelayClient::onBinaryMessageReceived);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
     connect(m_socket, &QWebSocket::errorOccurred, this, &RelayClient::onError);
+#else
+    connect(m_socket, qOverload<QAbstractSocket::SocketError>(&QWebSocket::error), this, &RelayClient::onError);
+#endif
     connect(m_timeout, &QTimer::timeout, this, [this]() {
         const QString code = m_role == RelayClientRole::Host ? QStringLiteral("timeout") : QStringLiteral("timeout");
         if (m_role == RelayClientRole::Host) {
