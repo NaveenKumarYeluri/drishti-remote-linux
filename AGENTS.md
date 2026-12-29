@@ -206,10 +206,10 @@ ctest --test-dir build --output-on-failure
 - [x] Linux updater (tar.gz + sha256 + apply-update.sh), LocalRelayManager, XDG autostart toggle
 
 ### Phase 5 — Packaging, CI, docs, release
-- [ ] scripts/build.sh, relay.sh, package.sh; deploy/ (systemd, desktop entry, udev, Caddy, AppImage)
-- [ ] Dockerfile, docker-compose.yml, .dockerignore
-- [ ] .github/workflows ci.yml + release.yml
-- [ ] README/docs updated to shipped state; push to GitHub once green
+- [x] scripts/build.sh, relay.sh, package.sh; deploy/ (systemd, desktop entry, udev, Caddy, AppImage)
+- [x] Dockerfile, docker-compose.yml, .dockerignore
+- [x] .github/workflows ci.yml + release.yml
+- [x] README/docs updated to shipped state; push to GitHub once green
 - [ ] Publish v0.1.0 pre-release tag and verify release assets end-to-end
 - [ ] Manual interactive self-test on two machines (Linux⇄Linux and Linux⇄Windows) — blocked on a second machine
 

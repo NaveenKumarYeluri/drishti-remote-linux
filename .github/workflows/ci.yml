@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ libssl-dev qt6-base-dev qt6-websockets-dev qt6-svg-dev qt6-multimedia-dev libpulse-dev libpipewire-0.3-dev libx11-dev libxrandr-dev libxfixes-dev libxtst-dev libgtest-dev
+
+      - name: Configure CMake
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DDRISHTI_BUILD_APP=ON -DDRISHTI_BUILD_SERVER=ON
+
+      - name: Build
+        run: cmake --build build -j2
+
+      - name: Run Tests
+        run: |
+          ctest --test-dir build --output-on-failure
+          ./build/tests/drishti_tests
+          QT_QPA_PLATFORM=offscreen ./build/tests/drishti_core_tests
+
+      - name: Build Docker Relay Image
+        run: docker build -t drishti-relay:test .

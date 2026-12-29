@@ -1,0 +1,13 @@
+version: '3.8'
+
+services:
+  relay:
+    build: .
+    image: drishti-relay:latest
+    container_name: drishti-relay
+    ports:
+      - "47800:47800"
+      - "47800:47800/udp"
+    environment:
+      - DRISHTI_CONTROL_TOKEN=change-me-in-production
+    restart: unless-stopped
