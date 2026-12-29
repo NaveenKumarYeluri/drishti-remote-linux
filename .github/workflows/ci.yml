@@ -24,10 +24,7 @@ jobs:
         run: cmake --build build -j2
 
       - name: Run Tests
-        run: |
-          ctest --test-dir build --output-on-failure
-          ./build/tests/drishti_tests
-          QT_QPA_PLATFORM=offscreen ./build/tests/drishti_core_tests
+        run: ctest --test-dir build --output-on-failure
 
       - name: Build Docker Relay Image
         run: docker build -t drishti-relay:test .
