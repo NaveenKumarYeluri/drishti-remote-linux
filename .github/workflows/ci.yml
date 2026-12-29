@@ -28,3 +28,9 @@ jobs:
 
       - name: Build Docker Relay Image
         run: docker build -t drishti-relay:test .
+
+      - name: Check Relay Container Health
+        run: |
+          docker run --detach --name drishti-relay-test --publish 127.0.0.1:47800:47800 drishti-relay:test
+          trap 'docker logs drishti-relay-test; docker rm --force drishti-relay-test' EXIT
+          curl --fail --silent --show-error --retry 5 --retry-connrefused --max-time 5 http://127.0.0.1:47800/healthz

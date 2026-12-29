@@ -6,7 +6,7 @@ RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDRISHTI_BUILD_APP=OFF -DDRI
 RUN cmake --build build -j2
 
 FROM alpine:3.21
-RUN apk add --no-cache libstdc++ libgcc openssl qt6-qtbase qt6-qtbase-gui qt6-qtwebsockets
+RUN apk add --no-cache libstdc++ libgcc openssl qt6-qtbase qt6-qtwebsockets
 WORKDIR /app
 COPY --from=builder /app/build/src/server/DrishtiRelay /usr/local/bin/DrishtiRelay
 EXPOSE 47800
