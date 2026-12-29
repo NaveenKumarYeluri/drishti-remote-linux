@@ -8,6 +8,7 @@
 #include <QIODevice>
 #include <QBuffer>
 #include <QStringList>
+#include <QtEndian>
 #include <cstring>
 #include <stdexcept>
 

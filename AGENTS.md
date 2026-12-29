@@ -167,6 +167,8 @@ ctest --test-dir build --output-on-failure
 
 ## 8. CI/CD
 
+- The relay container builds with `DRISHTI_BUILD_APP=OFF` and `DRISHTI_BUILD_TESTS=OFF`, so it does not require desktop or QtTest build dependencies.
+
 - `.github/workflows/ci.yml`: Ubuntu runner — configure, capped build, full ctest run (junit artifact), Docker relay image build + `/healthz` smoke test, and a release-packaging smoke check.
 - `.github/workflows/release.yml`: on tag `v*` — build/test, package the app with bundled Qt/OpenSSL libs (`scripts/package.sh`), build the AppImage, assemble `DrishtiRemote-linux-x64.tar.gz` + `.sha256` and `DrishtiRemote-linux-x64.AppImage` + `.sha256`, relay-only `DrishtiRelay-linux-x64.tar.gz` + `.sha256`, attach to the GitHub release. Tag version is stamped into the app build.
 - See [docs/BUILD_AND_CI.md](docs/BUILD_AND_CI.md) for details and the release checklist.
