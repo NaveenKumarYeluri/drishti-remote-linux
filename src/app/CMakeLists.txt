@@ -8,6 +8,16 @@ add_executable(DrishtiRemote
     main_window.cpp
     viewer_window.h
     viewer_window.cpp
+    styles/chip.h
+    styles/chip.cpp
+    styles/icons.h
+    styles/icons.cpp
+    styles/nav_button.h
+    styles/nav_button.cpp
+    styles/theme.h
+    styles/theme.cpp
+    styles/ui_helpers.h
+    styles/ui_helpers.cpp
     styles/styles.qrc
 )
 

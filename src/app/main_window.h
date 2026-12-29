@@ -1,20 +1,28 @@
 #pragma once
 
-#include <QMainWindow>
-#include <QStackedWidget>
-#include <QListWidget>
-#include <QLabel>
-#include <QLineEdit>
-#include <QPushButton>
 #include "core/storage/settings_store.h"
+#include "styles/icons.h"
+#include "styles/nav_button.h"
+
+#include <QHash>
+#include <QMainWindow>
+#include <QPointer>
+#include <QPushButton>
 
 class QComboBox;
+class QFrame;
+class QLabel;
+class QLineEdit;
+class QProgressBar;
+class QStackedWidget;
 
 namespace drishti {
 
 class ControllerService;
 class ViewerWindow;
 
+/// Desktop shell mirroring the Windows edition's MainWindow: brand sidebar with navigation,
+/// a "THIS PC" summary card, an active-session banner, and the stacked pages.
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -22,42 +30,70 @@ public:
     ~MainWindow() override;
 
 private slots:
-    void onNavChanged(int index);
     void onConnectClicked();
 
 private:
+    enum class Page { Home, Connect, Sessions, Settings, About };
+
     void setupUi();
+    QWidget *createSidebar();
+    QWidget *createContent();
+    void addPage(Page page, QWidget *content);
+    void navigateTo(Page page);
+
     QWidget *createHomePage();
     QWidget *createConnectPage();
     QWidget *createSessionsPage();
     QWidget *createSettingsPage();
     QWidget *createAboutPage();
+    QWidget *wrapPage(QWidget *inner, int maxWidth) const;
+
+    void refreshSettingsPage();
+    void saveSettings();
+    void updateSessionBanner(const QString &text, bool active);
     void finishConnection(const QString &message);
 
-    QListWidget *m_sidebar = nullptr;
-    QStackedWidget *m_stack = nullptr;
-
-    // Home page widgets
-    QLabel *m_deviceIdLabel = nullptr;
-
-    // Connect page widgets
-    QLineEdit *m_targetIdEdit = nullptr;
-    QLineEdit *m_passwordEdit = nullptr;
-    QPushButton *m_connectBtn = nullptr;
-    QComboBox *m_route = nullptr;
-    QComboBox *m_auth = nullptr;
-    QLabel *m_targetLabel = nullptr;
-    QLabel *m_connectStatus = nullptr;
-    QLabel *m_sessionStatus = nullptr;
-    QPushButton *m_endSessionBtn = nullptr;
-    ControllerService *m_controller = nullptr;
-    ViewerWindow *m_viewer = nullptr;
-
-    // Settings widgets
-    QLineEdit *m_displayNameEdit = nullptr;
-    QLineEdit *m_relayUrlEdit = nullptr;
     SettingsStore m_store;
     AppSettings m_settings;
+
+    QHash<Page, NavButton *> m_navButtons;
+    QStackedWidget *m_stack = nullptr;
+    QLabel *m_bannerText = nullptr;
+    QFrame *m_banner = nullptr;
+
+    // Home
+    QLabel *m_deviceId = nullptr;
+
+    // Connect
+    bool m_usesPassword = false;
+    QLineEdit *m_target = nullptr;
+    QLineEdit *m_secret = nullptr;
+    QLineEdit *m_controllerName = nullptr;
+    QLabel *m_targetLabel = nullptr;
+    QLabel *m_authHint = nullptr;
+    QLabel *m_errorBox = nullptr;
+    QFrame *m_errorFrame = nullptr;
+    QProgressBar *m_progress = nullptr;
+    QLabel *m_status = nullptr;
+    QPushButton *m_connectBtn = nullptr;
+    ModeCard *m_relayMode = nullptr;
+    ModeCard *m_directMode = nullptr;
+    bool m_directSelected = false;
+
+    // Sessions
+    QFrame *m_sessionEmpty = nullptr;
+    QLabel *m_sessionStatus = nullptr;
+    QWidget *m_sessionActive = nullptr;
+
+    // Settings
+    QLineEdit *m_displayName = nullptr;
+    QLineEdit *m_controllerNameSetting = nullptr;
+    QLineEdit *m_relayUrl = nullptr;
+    QComboBox *m_theme = nullptr;
+    QLabel *m_settingsStatus = nullptr;
+
+    QPointer<ControllerService> m_controller;
+    QPointer<ViewerWindow> m_viewer;
 };
 
 } // namespace drishti

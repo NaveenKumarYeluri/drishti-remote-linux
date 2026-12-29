@@ -200,9 +200,9 @@ ctest --test-dir build --output-on-failure
 - [ ] Wayland portal capture and uinput input
 
 ### Phase 4 — App (Qt Widgets)
-- [x] MainWindow with five scrollable pages, packaged dark stylesheet, and settings persistence
+- [x] Windows-style MainWindow with five scrollable pages, branded sidebar, vector glyphs, and Dark/Light/System palettes
 - [x] Direct and relay view-only controller, live JPEG viewer, fullscreen and disconnect
-- [ ] Host consent dialog and sharing controls; viewer display selection, presets and stats; light theme and icons
+- [ ] Host consent dialog and sharing controls; viewer display selection and presets
 - [ ] Chat, file transfer, clipboard, audio and recording UI
 - [ ] Address book, history, diagnostics, local relay controls, autostart and updater UI
 

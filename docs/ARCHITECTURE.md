@@ -127,12 +127,9 @@ Host status (`HostStatus`) exposes relay state/message, direct listener state/er
 
 ## App composition
 
-- `App` installs the QSS theme (`styles/theme.qss` + dark/light palette) and composes `MainWindowViewModel` with `HomeViewModel`, `ConnectViewModel`, `SessionsViewModel`, `SettingsViewModel`, and `AboutViewModel`.
-- `MainWindow` uses a fixed sidebar and a `QStackedWidget` for pages. It owns the queued consent dialogs, opens viewer windows, and opens per-session host chat windows keyed by session ID so reopening focuses the existing window. The shell shows active-session and unread-chat banners; Home's active-session cards add **Chat** and **Send file** actions.
-- `HostChatViewModel` mirrors `HostService::getChatHistory` into chat bubbles (max 200), sends via `HostService::sendChat`, marks messages read when the window is active, and shows "This session has ended." when the session ends.
-- `ViewerViewModel` exposes chat state (open/visible, lines, input, send command, status text, unread count), incoming host chat bubbles/notices, recording state, audio state, file-transfer state, and view-only flags. `ViewerWindow` renders the chat panel beside the video surface; typing in the chat box never reaches the remote host as input.
-- `SettingsViewModel` validates and writes settings (including `enableP2P` and opt-in `shareAudio`), calls the XDG autostart manager, calls `applySettings`, and restarts the host only when host-relevant options changed. It also exposes `LocalRelay` and the `Update`, `Recordings`, and `Diagnostics` cards.
-- `ViewerWindow` tracks held keys, releases all keys when the window is deactivated, maps mouse coordinates from the letterboxed image rect to 0..1, and toggles fullscreen with F11 / Esc. In view-only sessions it suppresses input, clipboard sync, file offers, and Send file while keeping fullscreen, Disconnect, chat, and audio working. Linux has no portable capture-exclusion API, so the viewer may appear in local captures (documented limitation).
+- `MainWindow` ports the Windows edition's Avalonia layout into Qt Widgets: a branded sidebar, a session banner, and scrollable This PC, Connect, Sessions, Settings, and About pages. The QSS resource resolves the Windows theme's light and dark brush colors at runtime.
+- Connect uses `ControllerService` for direct and relay connections with view-only access. The current session can be ended from the banner, Sessions page, or viewer. Settings persists device names, the relay URL, and the theme choice through `SettingsStore`.
+- `ViewerWindow` decodes JPEG off the GUI thread. It shows fullscreen and disconnect controls, the frame resolution, and the local decode rate.
 
 ## System audio
 

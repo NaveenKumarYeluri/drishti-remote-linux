@@ -1,21 +1,113 @@
 #include "main_window.h"
-#include "viewer_window.h"
+
 #include "core/net/endpoint_parser.h"
 #include "core/services/controller_service.h"
+#include "styles/theme.h"
+#include "styles/ui_helpers.h"
+#include "viewer_window.h"
 
-#include <QHBoxLayout>
-#include <QVBoxLayout>
-#include <QMessageBox>
+#include <QApplication>
 #include <QClipboard>
 #include <QComboBox>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDesktopServices>
+#include <QStyle>
+#include <QStatusBar>
+#include <QUrl>
+#include <QFrame>
 #include <QGuiApplication>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QProgressBar>
 #include <QScrollArea>
+#include <QStackedWidget>
+#include <QVBoxLayout>
 
 namespace drishti {
 
-MainWindow::MainWindow(QWidget *parent)
-    : QMainWindow(parent), m_settings(m_store.load())
+namespace {
+
+using namespace Ui;
+
+constexpr int kSidebarWidth = 252;
+
+QVBoxLayout *pageLayout(QWidget *page, int spacing = 18)
 {
+    auto *layout = new QVBoxLayout(page);
+    layout->setContentsMargins(30, 26, 30, 30);
+    layout->setSpacing(spacing);
+    layout->addStretch();
+    return layout;
+}
+
+/// Inserts a widget above the trailing stretch of a page layout.
+void addRow(QVBoxLayout *layout, QWidget *widget)
+{
+    layout->insertWidget(layout->count() - 1, widget);
+}
+
+void addRow(QVBoxLayout *layout, QLayout *row)
+{
+    layout->insertLayout(layout->count() - 1, row);
+}
+
+QVBoxLayout *cardLayout(QFrame *card, int margins = 20, int spacing = 12)
+{
+    auto *layout = new QVBoxLayout(card);
+    layout->setContentsMargins(margins, margins, margins, margins);
+    layout->setSpacing(spacing);
+    return layout;
+}
+
+QWidget *headerRow(const QString &title, const QString &subtitleText, QWidget *parent)
+{
+    auto *header = new QWidget(parent);
+    auto *row = new QHBoxLayout(header);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(16);
+    auto *titles = new QVBoxLayout;
+    titles->setSpacing(4);
+    titles->addWidget(h1(title, header));
+    titles->addWidget(subtitle(subtitleText, header));
+    row->addLayout(titles, 1);
+    return header;
+}
+
+QWidget *field(QWidget *parent, const QString &captionText, QWidget *input, const QString &hint = QString())
+{
+    auto *container = new QWidget(parent);
+    auto *layout = new QVBoxLayout(container);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(6);
+    layout->addWidget(caption(captionText, container));
+    layout->addWidget(input);
+    if (!hint.isEmpty()) {
+        layout->addWidget(caption(hint, container));
+    }
+    return container;
+}
+
+QLineEdit *lineEdit(QWidget *parent, const QString &placeholder)
+{
+    auto *edit = new QLineEdit(parent);
+    edit->setPlaceholderText(placeholder);
+    edit->setMinimumHeight(38);
+    return edit;
+}
+
+} // namespace
+
+MainWindow::MainWindow(QWidget *parent)
+    : QMainWindow(parent)
+    , m_settings(m_store.load())
+{
+    Theme::apply(*qApp, m_settings.theme);
+    setWindowTitle(QStringLiteral("Drishti Remote"));
+    setWindowIcon(Icons::appIcon());
+    resize(1200, 760);
+    setMinimumSize(860, 500);
     setupUi();
 }
 
@@ -29,252 +121,607 @@ MainWindow::~MainWindow()
 
 void MainWindow::setupUi()
 {
-    setWindowTitle(QStringLiteral("Drishti Remote"));
-    resize(960, 640);
-
-    QWidget *central = new QWidget(this);
-    QHBoxLayout *mainLayout = new QHBoxLayout(central);
-    mainLayout->setContentsMargins(0, 0, 0, 0);
-    mainLayout->setSpacing(0);
-
-    // Sidebar
-    m_sidebar = new QListWidget(this);
-    m_sidebar->setFixedWidth(220);
-    m_sidebar->addItem(QStringLiteral("  Home"));
-    m_sidebar->addItem(QStringLiteral("  Connect"));
-    m_sidebar->addItem(QStringLiteral("  Sessions"));
-    m_sidebar->addItem(QStringLiteral("  Settings"));
-    m_sidebar->addItem(QStringLiteral("  About"));
-    m_sidebar->setCurrentRow(0);
-    connect(m_sidebar, &QListWidget::currentRowChanged, this, &MainWindow::onNavChanged);
-
-    mainLayout->addWidget(m_sidebar);
-
-    // Stacked pages
-    m_stack = new QStackedWidget(this);
-    for (QWidget *page : {createHomePage(), createConnectPage(), createSessionsPage(),
-                          createSettingsPage(), createAboutPage()}) {
-        auto *scroll = new QScrollArea(m_stack);
-        scroll->setFrameShape(QFrame::NoFrame);
-        scroll->setWidgetResizable(true);
-        scroll->setWidget(page);
-        m_stack->addWidget(scroll);
-    }
-
-    mainLayout->addWidget(m_stack);
+    auto *central = new QWidget(this);
+    auto *layout = new QHBoxLayout(central);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    layout->addWidget(createSidebar());
+    layout->addWidget(createContent(), 1);
     setCentralWidget(central);
+    navigateTo(Page::Home);
 }
 
-void MainWindow::onNavChanged(int index)
+QWidget *MainWindow::createSidebar()
 {
-    m_stack->setCurrentIndex(index);
+    auto *sidebar = new QWidget(this);
+    sidebar->setObjectName(QStringLiteral("sidebar"));
+    sidebar->setFixedWidth(kSidebarWidth);
+    auto *layout = new QVBoxLayout(sidebar);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+
+    // Brand header
+    auto *brand = new QWidget(sidebar);
+    auto *brandLayout = new QHBoxLayout(brand);
+    brandLayout->setContentsMargins(18, 24, 18, 22);
+    brandLayout->setSpacing(12);
+    auto *logo = new QLabel(brand);
+    logo->setPixmap(Icons::appIcon().pixmap(42, 42));
+    logo->setFixedSize(42, 42);
+    auto *brandText = new QVBoxLayout;
+    brandText->setSpacing(1);
+    brandText->addWidget(label(QStringLiteral("Drishti Remote"), "brandName", brand));
+    brandText->addWidget(label(QStringLiteral("See and control, anywhere"), "brandTagline", brand));
+    brandLayout->addWidget(logo, 0, Qt::AlignVCenter);
+    brandLayout->addLayout(brandText, 1);
+    layout->addWidget(brand);
+
+    // Navigation
+    auto *nav = new QVBoxLayout;
+    nav->setContentsMargins(12, 4, 12, 0);
+    nav->setSpacing(4);
+    const auto addNav = [this, nav, sidebar](Page page, const QString &title, Icons::Name icon) {
+        auto *b = new NavButton(title, icon, sidebar);
+        nav->addWidget(b);
+        m_navButtons.insert(page, b);
+        connect(b, &NavButton::clicked, this, [this, page]() { navigateTo(page); });
+    };
+    addNav(Page::Home, tr("This PC"), Icons::Name::Home);
+    addNav(Page::Connect, tr("Connect"), Icons::Name::Connect);
+    addNav(Page::Sessions, tr("Sessions"), Icons::Name::Sessions);
+    addNav(Page::Settings, tr("Settings"), Icons::Name::Settings);
+    addNav(Page::About, tr("About"), Icons::Name::About);
+    layout->addLayout(nav);
+    layout->addStretch();
+
+    // "THIS PC" summary card
+    auto *thisPc = new QFrame(sidebar);
+    thisPc->setObjectName(QStringLiteral("thisPcCard"));
+    auto *thisPcLayout = new QVBoxLayout(thisPc);
+    thisPcLayout->setContentsMargins(12, 12, 12, 12);
+    thisPcLayout->setSpacing(5);
+    thisPcLayout->addWidget(label(QStringLiteral("THIS PC"), "label", thisPc));
+    thisPcLayout->addWidget(label(m_settings.deviceId, "codeSmall", thisPc));
+    thisPcLayout->addWidget(label(tr("Hosting unavailable"), "caption", thisPc));
+    auto *thisPcWrap = new QWidget(sidebar);
+    auto *thisPcWrapLayout = new QVBoxLayout(thisPcWrap);
+    thisPcWrapLayout->setContentsMargins(14, 10, 14, 16);
+    thisPcWrapLayout->addWidget(thisPc);
+    layout->addWidget(thisPcWrap);
+    return sidebar;
 }
+
+QWidget *MainWindow::createContent()
+{
+    auto *content = new QWidget(this);
+    content->setObjectName(QStringLiteral("pageRoot"));
+    auto *layout = new QVBoxLayout(content);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+
+    m_banner = new QFrame(content);
+    m_banner->setObjectName(QStringLiteral("banner"));
+    auto *bannerLayout = new QHBoxLayout(m_banner);
+    bannerLayout->setContentsMargins(22, 10, 22, 10);
+    bannerLayout->setSpacing(12);
+    auto *dot = new QLabel(m_banner);
+    dot->setPixmap(Icons::pixmap(Icons::Name::Sessions, QStringLiteral("#EF4444"), 10));
+    dot->setFixedSize(10, 10);
+    m_bannerText = label(QString(), "bannerText", m_banner);
+    auto *endButton = button(tr("End session"), "danger", m_banner);
+    connect(endButton, &QPushButton::clicked, this, [this]() { finishConnection(tr("Disconnected.")); });
+    bannerLayout->addWidget(dot, 0, Qt::AlignVCenter);
+    bannerLayout->addWidget(m_bannerText, 1);
+    bannerLayout->addWidget(endButton);
+    m_banner->hide();
+    layout->addWidget(m_banner);
+
+    m_stack = new QStackedWidget(content);
+    layout->addWidget(m_stack, 1);
+    addPage(Page::Home, createHomePage());
+    addPage(Page::Connect, createConnectPage());
+    addPage(Page::Sessions, createSessionsPage());
+    addPage(Page::Settings, createSettingsPage());
+    addPage(Page::About, createAboutPage());
+    return content;
+}
+
+void MainWindow::addPage(Page page, QWidget *content)
+{
+    auto *scroll = new QScrollArea(m_stack);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setWidget(content);
+    const int index = m_stack->addWidget(scroll);
+    Q_ASSERT(index == static_cast<int>(page));
+}
+
+QWidget *MainWindow::wrapPage(QWidget *inner, int maxWidth) const
+{
+    inner->setObjectName(QStringLiteral("pageRoot"));
+    inner->setMaximumWidth(maxWidth > 0 ? maxWidth : QWIDGETSIZE_MAX);
+    auto *outer = new QWidget;
+    outer->setObjectName(QStringLiteral("pageRoot"));
+    auto *layout = new QHBoxLayout(outer);
+    layout->setContentsMargins(0, 0, 0, 0);
+    if (maxWidth > 0) {
+        layout->addStretch(1);
+        layout->addWidget(inner, 1000);
+        layout->addStretch(1);
+    } else {
+        layout->addWidget(inner, 1);
+    }
+    return outer;
+}
+
+void MainWindow::navigateTo(Page page)
+{
+    m_stack->setCurrentIndex(static_cast<int>(page));
+    for (auto it = m_navButtons.cbegin(); it != m_navButtons.cend(); ++it) {
+        it.value()->setChecked(it.key() == page);
+    }
+}
+
+// ---------------------------------------------------------------- This PC
 
 QWidget *MainWindow::createHomePage()
 {
-    QWidget *page = new QWidget(this);
-    QVBoxLayout *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(36, 36, 36, 36);
-    layout->setSpacing(20);
+    auto *page = new QWidget;
+    auto *layout = pageLayout(page);
 
-    QLabel *title = new QLabel(QStringLiteral("Welcome to Drishti Remote"), page);
-    title->setObjectName(QStringLiteral("title"));
-    layout->addWidget(title);
+    auto *header = headerRow(tr("This PC"),
+                             tr("View this device’s details or connect to a remote computer."),
+                             page);
+    auto *connectShortcut = button(tr("Connect to a device"), "primary", header, Icons::Name::Connect);
+    connect(connectShortcut, &QPushButton::clicked, this, [this]() { navigateTo(Page::Connect); });
+    header->layout()->addWidget(connectShortcut);
+    addRow(layout, header);
 
-    auto *subtitle = new QLabel(tr("Connect to a host to view its screen. Hosting from this Linux app is not available yet."),
-                               page);
-    subtitle->setObjectName(QStringLiteral("subtitle"));
-    subtitle->setWordWrap(true);
-    layout->addWidget(subtitle);
+    auto *notice = infoBox(
+        tr("Hosting from this Linux app is not available yet. You can still connect to other computers from the Connect page."),
+        page);
+    addRow(layout, notice);
 
-    // Device ID Card
-    QFrame *card = new QFrame(page);
-    card->setObjectName(QStringLiteral("card"));
-    QVBoxLayout *cardLayout = new QVBoxLayout(card);
-    cardLayout->setContentsMargins(24, 24, 24, 24);
+    // Device ID + security code
+    auto *cards = new QWidget(page);
+    auto *cardsLayout = new QHBoxLayout(cards);
+    cardsLayout->setContentsMargins(0, 0, 0, 0);
+    cardsLayout->setSpacing(18);
 
-    QLabel *cardTitle = new QLabel(tr("Local device ID (hosting unavailable)"), card);
-    cardTitle->setObjectName(QStringLiteral("subtitle"));
-    cardLayout->addWidget(cardTitle);
-
-    m_deviceIdLabel = new QLabel(m_settings.deviceId, card);
-    m_deviceIdLabel->setObjectName(QStringLiteral("deviceId"));
-    cardLayout->addWidget(m_deviceIdLabel);
-
-    QHBoxLayout *btnLayout = new QHBoxLayout();
-    QPushButton *copyBtn = new QPushButton(QStringLiteral("Copy ID"), card);
-    connect(copyBtn, &QPushButton::clicked, this, [this]() {
-        QGuiApplication::clipboard()->setText(m_deviceIdLabel->text());
-        QMessageBox::information(this, QStringLiteral("Copied"), QStringLiteral("Device ID copied to clipboard."));
+    auto *idCard = card(cards);
+    auto *idLayout = cardLayout(idCard, 20, 12);
+    idLayout->addWidget(label(tr("YOUR DEVICE ID"), "label", idCard));
+    auto *idBox = codeBox(idCard);
+    auto *idBoxLayout = new QVBoxLayout(idBox);
+    idBoxLayout->setContentsMargins(16, 14, 16, 14);
+    m_deviceId = label(m_settings.deviceId, "code", idBox);
+    idBoxLayout->addWidget(m_deviceId);
+    idLayout->addWidget(idBox);
+    idLayout->addWidget(caption(
+        tr("This ID identifies your local installation."),
+        idCard));
+    auto *idButtons = new QHBoxLayout;
+    idButtons->setSpacing(8);
+    auto *copyId = button(tr("Copy ID"), "secondary", idCard, Icons::Name::Copy);
+    connect(copyId, &QPushButton::clicked, this, [this]() {
+        QGuiApplication::clipboard()->setText(m_deviceId->text());
+        statusBar()->showMessage(tr("Device ID copied."), 3000);
     });
-    btnLayout->addWidget(copyBtn);
+    idButtons->addWidget(copyId);
+    idButtons->addStretch();
+    idLayout->addLayout(idButtons);
+    auto *idChips = new QHBoxLayout;
+    idChips->setSpacing(8);
+    idChips->addWidget(chip(tr("Relay off"), "chipWarn"));
+    idChips->addWidget(chip(tr("Direct off"), "chipWarn"));
+    idChips->addStretch();
+    idLayout->addLayout(idChips);
+    idLayout->addStretch();
+    cardsLayout->addWidget(idCard, 1);
 
-    btnLayout->addStretch();
-    cardLayout->addLayout(btnLayout);
+    auto *codeCard = card(cards);
+    auto *codeLayout = cardLayout(codeCard, 20, 12);
+    codeLayout->addWidget(label(tr("SECURITY CODE"), "label", codeCard));
+    auto *codeBoxFrame = codeBox(codeCard);
+    auto *codeBoxLayout = new QVBoxLayout(codeBoxFrame);
+    codeBoxLayout->setContentsMargins(16, 14, 16, 14);
+    auto *code = label(QStringLiteral("— — — —"), "code", codeBoxFrame);
+    codeBoxLayout->addWidget(code);
+    codeLayout->addWidget(codeBoxFrame);
+    codeLayout->addWidget(caption(tr("A security code will appear here when Linux hosting is available."), codeCard));
+    codeLayout->addStretch();
+    cardsLayout->addWidget(codeCard, 1);
+    addRow(layout, cards);
 
-    layout->addWidget(card);
-
-    layout->addStretch();
-    return page;
+    return wrapPage(page, 0);
 }
+
+// ---------------------------------------------------------------- Connect
 
 QWidget *MainWindow::createConnectPage()
 {
-    QWidget *page = new QWidget(this);
-    QVBoxLayout *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(36, 36, 36, 36);
-    layout->setSpacing(20);
+    auto *page = new QWidget;
+    auto *layout = pageLayout(page);
 
-    QLabel *title = new QLabel(QStringLiteral("Connect to Remote Computer"), page);
-    title->setObjectName(QStringLiteral("title"));
-    layout->addWidget(title);
+    addRow(layout, headerRow(tr("Connect"),
+                             tr("View another computer running Drishti Remote. Choose how to reach it, then enter its security code."),
+                             page));
 
-    QLabel *desc = new QLabel(tr("View the host's screen over a direct connection or through a shared relay."), page);
-    desc->setObjectName(QStringLiteral("subtitle"));
-    desc->setWordWrap(true);
-    layout->addWidget(desc);
+    auto *formCard = card(page);
+    auto *form = cardLayout(formCard, 20, 16);
 
-    QFrame *card = new QFrame(page);
-    card->setObjectName(QStringLiteral("card"));
-    QVBoxLayout *cardLayout = new QVBoxLayout(card);
-    cardLayout->setContentsMargins(24, 24, 24, 24);
-    cardLayout->setSpacing(14);
+    // Mode selector cards
+    auto *modes = new QHBoxLayout;
+    modes->setSpacing(12);
+    m_relayMode = new ModeCard(tr("Internet · Device ID"),
+                               tr("Works across networks through the relay server using a 9-digit ID."),
+                               Icons::Name::Globe, false, formCard);
+    m_directMode = new ModeCard(tr("Local network · Direct"),
+                                tr("Connects straight to the other PC's address. Lowest latency, no relay server."),
+                                Icons::Name::Monitor, true, formCard);
+    modes->addWidget(m_relayMode, 1);
+    modes->addWidget(m_directMode, 1);
+    form->addLayout(modes);
+    const auto selectMode = [this](bool direct) {
+        m_directSelected = direct;
+        m_relayMode->setChecked(!direct);
+        m_directMode->setChecked(direct);
+        m_targetLabel->setText(direct ? tr("ADDRESS") : tr("DEVICE ID"));
+        m_target->setPlaceholderText(direct ? tr("host or host:port") : tr("9-digit device ID"));
+    };
+    connect(m_relayMode, &ModeCard::clicked, this, [selectMode]() { selectMode(false); });
+    connect(m_directMode, &ModeCard::clicked, this, [selectMode]() { selectMode(true); });
+    m_relayMode->setChecked(true);
 
-    m_route = new QComboBox(card);
-    m_route->addItems({tr("Direct address"), tr("Device ID through relay")});
-    cardLayout->addWidget(m_route);
-    m_targetLabel = new QLabel(tr("Host address"), card);
-    cardLayout->addWidget(m_targetLabel);
-    m_targetIdEdit = new QLineEdit(card);
-    m_targetIdEdit->setPlaceholderText(tr("Host or host:port"));
-    m_targetLabel->setBuddy(m_targetIdEdit);
-    cardLayout->addWidget(m_targetIdEdit);
-    connect(m_route, &QComboBox::currentIndexChanged, this, [this](int index) {
-        const bool direct = index == 0;
-        m_targetLabel->setText(direct ? tr("Host address") : tr("Remote device ID"));
-        m_targetIdEdit->setPlaceholderText(direct ? tr("Host or host:port") : tr("9-digit device ID"));
-        m_targetIdEdit->clear();
-    });
+    // Target
+    auto *targetField = new QWidget(formCard);
+    auto *targetLayout = new QVBoxLayout(targetField);
+    targetLayout->setContentsMargins(0, 0, 0, 0);
+    targetLayout->setSpacing(6);
+    m_targetLabel = label(tr("DEVICE ID"), "label", targetField);
+    m_target = lineEdit(targetField, tr("9-digit device ID"));
+    m_target->setClearButtonEnabled(true);
+    targetLayout->addWidget(m_targetLabel);
+    targetLayout->addWidget(m_target);
+    form->addWidget(targetField);
 
-    m_auth = new QComboBox(card);
-    m_auth->addItem(tr("One-time code"), QStringLiteral("code"));
-    m_auth->addItem(tr("Unattended password"), QStringLiteral("password"));
-    cardLayout->addWidget(m_auth);
-    m_passwordEdit = new QLineEdit(card);
-    m_passwordEdit->setEchoMode(QLineEdit::Password);
-    m_passwordEdit->setPlaceholderText(QStringLiteral("Enter host access code"));
-    cardLayout->addWidget(m_passwordEdit);
+    // Authentication
+    auto *authField = new QWidget(formCard);
+    auto *authLayout = new QVBoxLayout(authField);
+    authLayout->setContentsMargins(0, 0, 0, 0);
+    authLayout->setSpacing(8);
+    authLayout->addWidget(label(tr("AUTHENTICATION"), "label", authField));
+    auto *pills = new QHBoxLayout;
+    pills->setSpacing(8);
+    auto *codePill = button(tr("One-time code"), "pill", authField);
+    auto *passwordPill = button(tr("Unattended password"), "pill", authField);
+    codePill->setCheckable(true);
+    passwordPill->setCheckable(true);
+    codePill->setChecked(true);
+    codePill->setCursor(Qt::PointingHandCursor);
+    passwordPill->setCursor(Qt::PointingHandCursor);
+    pills->addWidget(codePill);
+    pills->addWidget(passwordPill);
+    pills->addStretch();
+    authLayout->addLayout(pills);
+    m_secret = lineEdit(authField, tr("Security code"));
+    m_secret->setEchoMode(QLineEdit::Password);
+    m_authHint = caption(tr("Ask the person at the computer for their current code."), authField);
+    authLayout->addWidget(m_secret);
+    authLayout->addWidget(m_authHint);
+    form->addWidget(authField);
+    const auto selectAuth = [this, codePill, passwordPill](bool password) {
+        codePill->setChecked(!password);
+        passwordPill->setChecked(password);
+        m_usesPassword = password;
+        m_secret->setPlaceholderText(password ? tr("Unattended password") : tr("Security code"));
+        m_authHint->setText(password ? tr("Use the password set on the host for unattended access.")
+                                     : tr("Ask the person at the computer for their current code."));
+    };
+    connect(codePill, &QPushButton::clicked, this, [selectAuth]() { selectAuth(false); });
+    connect(passwordPill, &QPushButton::clicked, this, [selectAuth]() { selectAuth(true); });
 
-    m_connectBtn = new QPushButton(QStringLiteral("Connect"), card);
+    // View only
+    auto *viewOnlyRow = subtle(formCard);
+    auto *viewOnlyLayout = new QHBoxLayout(viewOnlyRow);
+    viewOnlyLayout->setContentsMargins(14, 10, 14, 10);
+    viewOnlyLayout->setSpacing(12);
+    auto *viewOnlyText = new QVBoxLayout;
+    viewOnlyText->setSpacing(2);
+    auto *viewOnlyTitle = label(tr("View only"), "h3", viewOnlyRow);
+    viewOnlyTitle->setTextFormat(Qt::PlainText);
+    viewOnlyText->addWidget(viewOnlyTitle);
+    viewOnlyText->addWidget(caption(
+        tr("Watch the remote screen without controlling the mouse or keyboard, syncing the clipboard, or transferring files."),
+        viewOnlyRow));
+    viewOnlyLayout->addLayout(viewOnlyText, 1);
+    viewOnlyLayout->addWidget(chip(tr("Always on"), QStringLiteral("chipAccent"), viewOnlyRow),
+                              0, Qt::AlignVCenter);
+    form->addWidget(viewOnlyRow);
+
+    // Controller name
+    m_controllerName = lineEdit(formCard, tr("Your name"));
+    m_controllerName->setText(m_settings.effectiveControllerName());
+    form->addWidget(field(formCard, tr("YOUR NAME (SHOWN TO THE HOST FOR APPROVAL)"), m_controllerName));
+
+    // Error + action row
+    m_errorFrame = errorBox(QString(), formCard);
+    m_errorBox = m_errorFrame->findChild<QLabel *>(QStringLiteral("errorText"));
+    m_errorFrame->hide();
+    form->addWidget(m_errorFrame);
+
+    auto *actionRow = new QHBoxLayout;
+    actionRow->setSpacing(14);
+    m_connectBtn = button(tr("Connect"), "primary", formCard, Icons::Name::Connect);
+    m_connectBtn->setMinimumWidth(140);
+    m_connectBtn->setDefault(true);
     connect(m_connectBtn, &QPushButton::clicked, this, &MainWindow::onConnectClicked);
-    cardLayout->addWidget(m_connectBtn);
-    connect(m_passwordEdit, &QLineEdit::returnPressed, m_connectBtn, &QPushButton::click);
-    m_connectStatus = new QLabel(card);
-    m_connectStatus->setTextFormat(Qt::PlainText);
-    m_connectStatus->setWordWrap(true);
-    cardLayout->addWidget(m_connectStatus);
+    m_progress = new QProgressBar(formCard);
+    m_progress->setRange(0, 0);
+    m_progress->setFixedWidth(120);
+    m_progress->hide();
+    m_status = label(QString(), "statusText", formCard);
+    actionRow->addWidget(m_connectBtn);
+    actionRow->addWidget(m_progress);
+    actionRow->addWidget(m_status, 1);
+    form->addLayout(actionRow);
+    auto connectAndClear = [this] {
+        showInlineError(m_errorBox, QString());
+        m_errorFrame->hide();
+    };
+    connect(m_target, &QLineEdit::returnPressed, m_connectBtn, &QPushButton::click);
+    connect(m_secret, &QLineEdit::returnPressed, m_connectBtn, &QPushButton::click);
+    connect(m_controllerName, &QLineEdit::returnPressed, m_connectBtn, &QPushButton::click);
+    connect(m_target, &QLineEdit::textChanged, this, connectAndClear);
+    connect(m_secret, &QLineEdit::textChanged, this, connectAndClear);
+    form->addStretch();
 
-    layout->addWidget(card);
-    layout->addStretch();
-    return page;
+    addRow(layout, formCard);
+    addRow(layout, infoBox(
+              tr("Connections are end-to-end encrypted with SRP-6a and AES-256-GCM. A relay server only forwards encrypted packets — it never sees your screen, code, or password."),
+              page));
+    return wrapPage(page, 960);
 }
+
+// ---------------------------------------------------------------- Sessions
 
 QWidget *MainWindow::createSessionsPage()
 {
-    QWidget *page = new QWidget(this);
-    QVBoxLayout *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(36, 36, 36, 36);
-    layout->setSpacing(20);
+    auto *page = new QWidget;
+    auto *layout = pageLayout(page);
 
-    QLabel *title = new QLabel(QStringLiteral("Active Sessions"), page);
-    title->setObjectName(QStringLiteral("title"));
-    layout->addWidget(title);
+    addRow(layout, headerRow(tr("Sessions"),
+                             tr("View and manage your current outgoing connection."),
+                             page));
 
-    QLabel *subtitle = new QLabel(tr("Your current outgoing session."), page);
-    subtitle->setObjectName(QStringLiteral("subtitle"));
-    layout->addWidget(subtitle);
+    auto *emptyCard = card(page);
+    auto *emptyLayout = new QVBoxLayout(emptyCard);
+    emptyLayout->setContentsMargins(28, 26, 28, 26);
+    emptyLayout->setSpacing(8);
+    auto *glyph = new QLabel(emptyCard);
+    glyph->setPixmap(Icons::pixmap(Icons::Name::Sessions, QStringLiteral("#74809A"), 34));
+    glyph->setAlignment(Qt::AlignCenter);
+    emptyLayout->addWidget(glyph);
+    auto *emptyTitle = h2(tr("No active session"), emptyCard);
+    emptyTitle->setAlignment(Qt::AlignCenter);
+    emptyLayout->addWidget(emptyTitle);
+    auto *emptyText = caption(
+        tr("Start a connection from Connect to see it here."),
+        emptyCard);
+    emptyText->setAlignment(Qt::AlignCenter);
+    emptyText->setMaximumWidth(440);
+    emptyText->setWordWrap(true);
+    auto *emptyCenter = new QHBoxLayout;
+    emptyCenter->addStretch();
+    emptyCenter->addWidget(emptyText);
+    emptyCenter->addStretch();
+    emptyLayout->addLayout(emptyCenter);
+    m_sessionEmpty = emptyCard;
 
-    m_sessionStatus = new QLabel(tr("No active session."), page);
-    m_sessionStatus->setTextFormat(Qt::PlainText);
-    m_sessionStatus->setWordWrap(true);
-    layout->addWidget(m_sessionStatus);
-    m_endSessionBtn = new QPushButton(tr("End session"), page);
-    m_endSessionBtn->setEnabled(false);
-    connect(m_endSessionBtn, &QPushButton::clicked, this, [this] {
-        finishConnection(tr("Disconnected."));
-    });
-    layout->addWidget(m_endSessionBtn);
+    auto *activeCard = card(page);
+    auto *activeLayout = cardLayout(activeCard, 20, 12);
+    activeLayout->addWidget(h2(tr("Current connection"), activeCard));
+    auto *activeRow = new QHBoxLayout;
+    activeRow->setSpacing(12);
+    activeRow->addWidget(iconTile(Icons::Name::Monitor, "iconSuccess", activeCard), 0, Qt::AlignTop);
+    m_sessionStatus = label(QString(), "statusText", activeCard);
+    activeRow->addWidget(m_sessionStatus, 1);
+    auto *endButton = button(tr("Disconnect"), "dangerOutline", activeCard);
+    connect(endButton, &QPushButton::clicked, this, [this]() { finishConnection(tr("Disconnected.")); });
+    activeRow->addWidget(endButton, 0, Qt::AlignVCenter);
+    activeLayout->addLayout(activeRow);
+    m_sessionActive = activeCard;
+    m_sessionActive->hide();
 
-    layout->addStretch();
-    return page;
+    addRow(layout, emptyCard);
+    addRow(layout, activeCard);
+    return wrapPage(page, 1000);
 }
+
+// ---------------------------------------------------------------- Settings
 
 QWidget *MainWindow::createSettingsPage()
 {
-    QWidget *page = new QWidget(this);
-    QVBoxLayout *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(36, 36, 36, 36);
-    layout->setSpacing(16);
+    auto *page = new QWidget;
+    auto *layout = pageLayout(page);
 
-    QLabel *title = new QLabel(QStringLiteral("Settings"), page);
-    title->setObjectName(QStringLiteral("title"));
-    layout->addWidget(title);
+    addRow(layout, headerRow(tr("Settings"),
+                             tr("Device, relay, and appearance settings. Changes apply when you select Save settings."),
+                             page));
 
-    layout->addWidget(new QLabel(QStringLiteral("Display Name"), page));
-    m_displayNameEdit = new QLineEdit(m_settings.displayName, page);
-    layout->addWidget(m_displayNameEdit);
+    auto *deviceCard = card(page);
+    auto *deviceLayout = cardLayout(deviceCard);
+    deviceLayout->addWidget(h2(tr("This device"), deviceCard));
+    m_displayName = lineEdit(deviceCard, tr("Name shown to other devices"));
+    m_displayName->setText(m_settings.displayName);
+    deviceLayout->addWidget(field(deviceCard, tr("DISPLAY NAME"), m_displayName,
+                                  tr("Shown to controllers, in consent requests, and to devices on your network.")));
+    m_controllerNameSetting = lineEdit(deviceCard, tr("Defaults to your Linux user name"));
+    m_controllerNameSetting->setText(m_settings.controllerName);
+    deviceLayout->addWidget(field(deviceCard, tr("YOUR CONTROLLER NAME"), m_controllerNameSetting,
+                                  tr("Shown on the remote PC while you are connected. Leave empty to use your Linux user name.")));
+    auto *themeRow = new QHBoxLayout;
+    m_theme = new QComboBox(deviceCard);
+    m_theme->addItem(tr("Dark"), QStringLiteral("Dark"));
+    m_theme->addItem(tr("Light"), QStringLiteral("Light"));
+    m_theme->addItem(tr("System"), QStringLiteral("System"));
+    const int themeIndex = qMax(0, m_theme->findData(m_settings.theme));
+    m_theme->setCurrentIndex(themeIndex);
+    themeRow->addWidget(field(deviceCard, tr("THEME"), m_theme), 0);
+    themeRow->addStretch(1);
+    deviceLayout->addLayout(themeRow);
+    addRow(layout, deviceCard);
 
-    layout->addWidget(new QLabel(QStringLiteral("Relay Server URL"), page));
-    m_relayUrlEdit = new QLineEdit(m_settings.relayUrl, page);
-    layout->addWidget(m_relayUrlEdit);
+    auto *networkCard = card(page);
+    auto *networkLayout = cardLayout(networkCard);
+    networkLayout->addWidget(h2(tr("Hosting & network"), networkCard));
+    m_relayUrl = lineEdit(networkCard, tr("ws:// or wss:// address of your relay"));
+    m_relayUrl->setText(m_settings.relayUrl);
+    networkLayout->addWidget(field(networkCard, tr("RELAY URL"), m_relayUrl,
+                                   tr("Address of your self-hosted Drishti relay (ws:// or wss://).")));
+    networkLayout->addWidget(caption(
+        tr("Hosting options for this Linux app are not available yet. The relay URL is used when you connect by device ID."),
+        networkCard));
+    addRow(layout, networkCard);
 
-    QPushButton *saveBtn = new QPushButton(QStringLiteral("Save Settings"), page);
-    connect(saveBtn, &QPushButton::clicked, this, [this]() {
-        QUrl relay;
-        if (!EndpointParser::tryNormalizeRelayUrl(m_relayUrlEdit->text(), relay) || !relay.userInfo().isEmpty()) {
-            QMessageBox::warning(this, tr("Invalid relay address"), tr("Enter a valid relay server URL."));
-            return;
-        }
-        AppSettings updated = m_settings;
-        updated.displayName = m_displayNameEdit->text().trimmed();
-        updated.relayUrl = relay.toString();
-        if (!m_store.save(updated)) {
-            QMessageBox::warning(this, tr("Settings not saved"), tr("Check that your settings directory is writable."));
-            return;
-        }
-        m_settings = updated;
-        m_relayUrlEdit->setText(m_settings.relayUrl);
-        QMessageBox::information(this, QStringLiteral("Saved"), QStringLiteral("Settings saved successfully."));
-    });
-    layout->addWidget(saveBtn);
-
-    layout->addStretch();
-    return page;
+    m_settingsStatus = label(QString(), "statusText", page);
+    auto *saveRow = new QHBoxLayout;
+    auto *save = button(tr("Save settings"), "primary", page);
+    save->setMinimumWidth(150);
+    connect(save, &QPushButton::clicked, this, &MainWindow::saveSettings);
+    saveRow->addWidget(save);
+    saveRow->addWidget(m_settingsStatus, 1);
+    addRow(layout, saveRow);
+    return wrapPage(page, 0);
 }
+
+// ---------------------------------------------------------------- About
 
 QWidget *MainWindow::createAboutPage()
 {
-    QWidget *page = new QWidget(this);
-    QVBoxLayout *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(36, 36, 36, 36);
-    layout->setSpacing(16);
+    auto *page = new QWidget;
+    auto *layout = pageLayout(page);
 
-    QLabel *title = new QLabel(QStringLiteral("About Drishti Remote"), page);
-    title->setObjectName(QStringLiteral("title"));
-    layout->addWidget(title);
+    addRow(layout, headerRow(tr("About"),
+                             tr("Drishti Remote — open-source remote desktop for Linux, built with C++ and Qt."),
+                             page));
 
-    QLabel *info = new QLabel(
-        QStringLiteral("Drishti Remote (Linux Edition)\n"
-                       "Version: %1\n\n"
-                       "View-only controller using the Drishti Remote protocol.\n\n"
-                       "License: GNU Affero General Public License v3.0 (AGPL-3.0-or-later)")
-            .arg(QCoreApplication::applicationVersion()),
-        page);
-    info->setWordWrap(true);
-    layout->addWidget(info);
+    auto *productCard = card(page);
+    auto *productLayout = new QHBoxLayout(productCard);
+    productLayout->setContentsMargins(20, 20, 20, 20);
+    productLayout->setSpacing(18);
+    auto *logo = new QLabel(productCard);
+    logo->setPixmap(Icons::appIcon().pixmap(68, 68));
+    logo->setFixedSize(68, 68);
+    logo->setAlignment(Qt::AlignTop);
+    productLayout->addWidget(logo, 0, Qt::AlignTop);
+    auto *productText = new QVBoxLayout;
+    productText->setSpacing(8);
+    auto *titleRow = new QHBoxLayout;
+    titleRow->setSpacing(12);
+    titleRow->addWidget(h1(QStringLiteral("Drishti Remote"), productCard));
+    titleRow->addWidget(chip(QCoreApplication::applicationVersion(), "chipAccent", productCard), 0, Qt::AlignVCenter);
+    titleRow->addStretch();
+    productText->addLayout(titleRow);
+    productText->addWidget(label(
+        tr("दृष्टि (Drishti) means vision. Drishti Remote lets you view another computer over your local network or across the internet, with end-to-end encryption and a hybrid connection model: direct TCP and an optional self-hosted relay for 9-digit ID connections."),
+        "subtitle", productCard));
+    auto *repo = button(tr("View on GitHub"), "secondary", productCard, Icons::Name::Globe);
+    repo->setIcon(Icons::pixmap(Icons::Name::Globe, palette().color(QPalette::WindowText).name(), 14));
+    connect(repo, &QPushButton::clicked, this, []() {
+        QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/NaveenKumarYeluri/drishti-remote-linux")));
+    });
+    productText->addWidget(repo, 0, Qt::AlignLeft);
+    productLayout->addLayout(productText, 1);
+    addRow(layout, productCard);
 
-    layout->addStretch();
-    return page;
+    auto *securityCard = card(page);
+    auto *securityLayout = cardLayout(securityCard, 20, 10);
+    securityLayout->addWidget(h2(tr("Security by design"), securityCard));
+    const QStringList points = {
+        tr("End-to-end encryption: SRP-6a password-authenticated key exchange (RFC 3526 group 14, SHA-256) derives AES-256-GCM session keys that only the two endpoints know."),
+        tr("Attended sessions use a one-time code that rotates every 5 minutes and after each connection, plus explicit host approval before any screen data is sent."),
+        tr("Unattended access is opt-in and stores only a salted SRP verifier, never the plaintext password."),
+        tr("The relay server only matches 9-digit IDs and forwards already-encrypted frames. It never sees your screen, input, code, or password."),
+    };
+    for (const QString &text : points) {
+        auto *row = new QHBoxLayout;
+        row->setSpacing(10);
+        auto *glyph = new QLabel(securityCard);
+        glyph->setPixmap(Icons::pixmap(Icons::Name::Shield, QStringLiteral("#5EE597"), 15));
+        glyph->setFixedSize(15, 15);
+        glyph->setAlignment(Qt::AlignTop);
+        row->addWidget(glyph, 0, Qt::AlignTop);
+        row->addWidget(label(text, "subtitle", securityCard), 1);
+        securityLayout->addLayout(row);
+    }
+    addRow(layout, securityCard);
+
+    auto *licenseCard = card(page);
+    auto *licenseLayout = cardLayout(licenseCard, 20, 10);
+    licenseLayout->addWidget(h2(tr("License"), licenseCard));
+    licenseLayout->addWidget(label(
+        tr("Drishti Remote is free software licensed under the GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later). You are free to use, study, share, and modify it. If you modify it and let others use it over a network, you must make the modified source available under the same license."),
+        "subtitle", licenseCard));
+    licenseLayout->addWidget(caption(
+        tr("This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE."),
+        licenseCard));
+    addRow(layout, licenseCard);
+
+    return wrapPage(page, 920);
+}
+
+// ---------------------------------------------------------------- Behavior
+
+void MainWindow::refreshSettingsPage()
+{
+    m_displayName->setText(m_settings.displayName);
+    m_controllerNameSetting->setText(m_settings.controllerName);
+    m_relayUrl->setText(m_settings.relayUrl);
+    m_controllerName->setText(m_settings.effectiveControllerName());
+}
+
+void MainWindow::saveSettings()
+{
+    QUrl relay;
+    if (!EndpointParser::tryNormalizeRelayUrl(m_relayUrl->text(), relay) || !relay.userInfo().isEmpty()) {
+        m_settingsStatus->setObjectName(QStringLiteral("statusError"));
+        m_settingsStatus->setText(tr("Enter a valid relay server URL."));
+        m_settingsStatus->style()->unpolish(m_settingsStatus);
+        m_settingsStatus->style()->polish(m_settingsStatus);
+        return;
+    }
+    AppSettings updated = m_settings;
+    updated.displayName = m_displayName->text().trimmed();
+    updated.controllerName = m_controllerNameSetting->text().trimmed();
+    updated.relayUrl = relay.toString();
+    updated.theme = m_theme->currentData().toString();
+    if (!m_store.save(updated)) {
+        m_settingsStatus->setObjectName(QStringLiteral("statusError"));
+        m_settingsStatus->setText(tr("Settings were not saved. Check that your settings directory is writable."));
+        m_settingsStatus->style()->unpolish(m_settingsStatus);
+        m_settingsStatus->style()->polish(m_settingsStatus);
+        return;
+    }
+    m_settings = updated;
+    Theme::apply(*qApp, m_settings.theme);
+    refreshSettingsPage();
+    m_settingsStatus->setObjectName(QStringLiteral("statusSuccess"));
+    m_settingsStatus->setText(tr("Settings saved."));
+    m_settingsStatus->style()->unpolish(m_settingsStatus);
+    m_settingsStatus->style()->polish(m_settingsStatus);
+}
+
+void MainWindow::updateSessionBanner(const QString &text, bool active)
+{
+    m_bannerText->setText(text);
+    m_banner->setVisible(active);
+    m_sessionActive->setVisible(active);
+    m_sessionEmpty->setVisible(!active);
+    if (active) {
+        m_sessionStatus->setText(text);
+    }
 }
 
 void MainWindow::onConnectClicked()
@@ -283,27 +730,30 @@ void MainWindow::onConnectClicked()
         finishConnection(tr("Disconnected."));
         return;
     }
-
-    const bool direct = m_route->currentIndex() == 0;
-    const QString target = m_targetIdEdit->text().trimmed();
+    const QString target = m_target->text().trimmed();
     QString host;
     int port = 0;
-    if (direct && !EndpointParser::tryParseDirectAddress(target, AppSettings::kDefaultDirectPort, host, port)) {
-        m_connectStatus->setText(tr("Enter a host address and an optional port."));
+    if (m_directSelected && !EndpointParser::tryParseDirectAddress(target, AppSettings::kDefaultDirectPort, host, port)) {
+        showInlineError(m_errorBox, tr("Enter a host address and an optional port."));
+        m_errorFrame->show();
         return;
     }
-    if (!direct && !AppSettings::isValidDeviceId(target)) {
-        m_connectStatus->setText(tr("Enter a valid 9-digit device ID."));
+    if (!m_directSelected && !AppSettings::isValidDeviceId(target)) {
+        showInlineError(m_errorBox, tr("Enter a valid 9-digit device ID."));
+        m_errorFrame->show();
         return;
     }
-    const QString secret = m_passwordEdit->text();
+    const QString secret = m_secret->text();
     if (secret.isEmpty()) {
-        m_connectStatus->setText(tr("Enter the host's code or password."));
+        showInlineError(m_errorBox, tr("Enter the host's code or password."));
+        m_errorFrame->show();
         return;
     }
 
     ControllerOptions options;
-    options.controllerName = m_settings.effectiveControllerName();
+    options.controllerName = m_controllerName->text().trimmed().isEmpty()
+        ? m_settings.effectiveControllerName()
+        : m_controllerName->text().trimmed();
     options.enableP2P = false;
     m_controller = new ControllerService(options, this);
     connect(m_controller, &ControllerService::connected, this, [this](const ControllerSessionInfo &info) {
@@ -312,12 +762,13 @@ void MainWindow::onConnectClicked()
         }
         const QString hostName = info.hostName.isEmpty() ? tr("Remote host") : info.hostName;
         const QString status = tr("Connected to %1 (view only).").arg(hostName);
-        m_connectStatus->setText(status);
-        m_sessionStatus->setText(status);
+        m_progress->hide();
+        m_status->setText(status);
         m_connectBtn->setText(tr("Disconnect"));
         m_viewer = new ViewerWindow(hostName, this);
         connect(m_controller, &ControllerService::videoFrameReceived, m_viewer, &ViewerWindow::showFrame);
-        connect(m_viewer, &QDialog::finished, this, [this] { finishConnection(tr("Disconnected.")); });
+        connect(m_viewer.data(), &ViewerWindow::finished, this, [this]() { finishConnection(tr("Disconnected.")); });
+        updateSessionBanner(status, true);
         m_viewer->show();
     });
     connect(m_controller, &ControllerService::failed, this, [this](const QString &code, const QString &message) {
@@ -326,13 +777,15 @@ void MainWindow::onConnectClicked()
     connect(m_controller, &ControllerService::closed, this, [this](const QString &reason) {
         finishConnection(tr("Connection closed: %1").arg(reason));
     });
-    m_passwordEdit->clear();
-    m_endSessionBtn->setEnabled(true);
+    m_secret->clear();
+    m_progress->show();
     m_connectBtn->setText(tr("Cancel"));
-    m_connectStatus->setText(tr("Connecting. The host may need to approve the request."));
-    m_sessionStatus->setText(tr("Connection pending."));
-    const QString auth = m_auth->currentData().toString();
-    if (direct) {
+    m_status->setText(tr("Connecting. The host may need to approve the request."));
+    m_sessionStatus->setText(m_status->text());
+    m_sessionEmpty->hide();
+    m_sessionActive->show();
+    const QString auth = m_usesPassword ? QStringLiteral("password") : QStringLiteral("code");
+    if (m_directSelected) {
         m_controller->connectDirect(host, port, secret, auth, true);
     } else {
         m_controller->connectRelay(m_settings.relayUrl, target, secret, auth, true);
@@ -342,7 +795,7 @@ void MainWindow::onConnectClicked()
 void MainWindow::finishConnection(const QString &message)
 {
     if (m_controller) {
-        auto *controller = m_controller;
+        auto *controller = m_controller.data();
         m_controller = nullptr;
         controller->disconnect(this);
         controller->disconnectFromHost();
@@ -354,10 +807,10 @@ void MainWindow::finishConnection(const QString &message)
         m_viewer->deleteLater();
         m_viewer = nullptr;
     }
-    m_connectStatus->setText(message);
-    m_sessionStatus->setText(tr("No active session."));
-    m_endSessionBtn->setEnabled(false);
+    m_progress->hide();
+    m_status->setText(message);
     m_connectBtn->setText(tr("Connect"));
+    updateSessionBanner(QString(), false);
 }
 
 } // namespace drishti

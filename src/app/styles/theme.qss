@@ -1,68 +1,443 @@
-QMainWindow, QWidget {
-    background-color: #0f172a;
-    color: #f8fafc;
-    font-family: system-ui, -apple-system, sans-serif;
+/* Palette tokens are resolved by Theme::apply(). */
+
+* {
     font-size: 14px;
 }
 
-QPushButton {
-    background-color: #2563eb;
-    color: #ffffff;
+QMainWindow, QWidget#pageRoot {
+    background-color: @appBackground@;
+    color: @textPrimary@;
+}
+
+QWidget {
+    color: @textPrimary@;
+    selection-background-color: @accent@;
+    selection-color: #FFFFFF;
+}
+
+QScrollArea, QScrollArea > QWidget > QWidget {
+    background: transparent;
     border: none;
-    border-radius: 8px;
-    padding: 8px 16px;
+}
+
+/* ---------- Sidebar ---------- */
+QWidget#sidebar {
+    background-color: @sidebarBackground@;
+    border-right: 1px solid @cardBorder@;
+}
+
+QLabel#brandName {
+    font-size: 16px;
+    font-weight: bold;
+}
+
+QLabel#brandTagline {
+    font-size: 12px;
+    color: @textMuted@;
+}
+
+QFrame#thisPcCard {
+    background-color: @surfaceAlt@;
+    border: 1px solid @cardBorder@;
+    border-radius: 10px;
+}
+
+QLabel#navText {
+    font-size: 14px;
+    font-weight: 500;
+    color: @textSecondary@;
+}
+
+QAbstractButton#navButton {
+    background: transparent;
+    border: none;
+    border-radius: 10px;
+}
+
+QAbstractButton#navButton:hover {
+    background-color: @surfaceAlt@;
+}
+
+QAbstractButton#navButton:pressed {
+    background-color: @accentSoft@;
+}
+
+QAbstractButton#navButton:checked {
+    background-color: @accentSoft@;
+}
+
+QAbstractButton#navButton:checked:hover {
+    background-color: @accentSoftHover@;
+}
+
+QAbstractButton#navButton:checked QLabel#navText {
+    color: @accentText@;
+}
+
+QAbstractButton#navButton:hover QLabel#navText {
+    color: @textPrimary@;
+}
+
+/* ---------- Typography ---------- */
+QLabel#h1 {
+    font-size: 26px;
+    font-weight: bold;
+}
+
+QLabel#h2 {
+    font-size: 17px;
     font-weight: 600;
 }
 
-QPushButton:hover {
-    background-color: #1d4ed8;
-}
-
-QPushButton:pressed {
-    background-color: #1e40af;
-}
-
-QPushButton#secondaryBtn {
-    background-color: #1e293b;
-    color: #cbd5e1;
-    border: 1px solid #334155;
-}
-
-QPushButton#secondaryBtn:hover {
-    background-color: #334155;
-}
-
-QLineEdit, QSpinBox, QComboBox {
-    background-color: #1e293b;
-    border: 1px solid #334155;
-    border-radius: 8px;
-    padding: 6px 12px;
-    color: #f8fafc;
-}
-
-QLineEdit:focus {
-    border-color: #2563eb;
-}
-
-QListWidget, QScrollArea, QFrame#card {
-    background-color: #111827;
-    border: 1px solid #1f2937;
-    border-radius: 12px;
-}
-
-QLabel#title {
-    font-size: 24px;
-    font-weight: bold;
-    color: #ffffff;
+QLabel#h3 {
+    font-size: 14px;
+    font-weight: 600;
 }
 
 QLabel#subtitle {
     font-size: 14px;
-    color: #9ca3af;
+    color: @textSecondary@;
 }
 
-QLabel#deviceId {
-    font-size: 38px;
+QLabel#label {
+    font-size: 12px;
+    font-weight: 600;
+    color: @textSecondary@;
+}
+
+QLabel#caption {
+    font-size: 12px;
+    color: @textMuted@;
+}
+
+QLabel#code {
+    font-size: 34px;
     font-weight: bold;
-    color: #60a5fa;
+    color: @textPrimary@;
+}
+
+QLabel#codeSmall {
+    font-size: 15px;
+    font-weight: 600;
+}
+
+QLabel#mono {
+}
+
+QLabel#statusText {
+    color: @textSecondary@;
+}
+
+QLabel#statusError {
+    color: @dangerText@;
+}
+
+QLabel#statusSuccess {
+    color: @successText@;
+}
+
+QLabel#subtitle, QLabel#caption, QLabel#statusText, QLabel#statusError {
+}
+
+/* ---------- Surfaces ---------- */
+QFrame#card {
+    background-color: @surface@;
+    border: 1px solid @cardBorder@;
+    border-radius: 14px;
+}
+
+QFrame#subtle {
+    background-color: @surfaceAlt@;
+    border: 1px solid @cardBorder@;
+    border-radius: 10px;
+}
+
+QFrame#codeBox {
+    background-color: @codeBackground@;
+    border: none;
+    border-radius: 12px;
+}
+
+QFrame#infoBox {
+    background-color: @accentSoft@;
+    border: 1px solid @accent@;
+    border-radius: 10px;
+}
+
+QLabel#infoText {
+    color: @accentText@;
+}
+
+QFrame#errorBox {
+    background-color: @dangerSoft@;
+    border: 1px solid @danger@;
+    border-radius: 10px;
+}
+
+QLabel#errorText {
+    color: @dangerText@;
+}
+
+QFrame#banner {
+    background-color: @bannerBackground@;
+    border-bottom: 1px solid @bannerBorder@;
+}
+
+QLabel#bannerText {
+    color: @bannerText@;
+    font-weight: 600;
+}
+
+QFrame#iconAccent, QFrame#iconSurface {
+    background-color: @accentSoft@;
+    border: none;
+    border-radius: 10px;
+}
+
+QFrame#iconSuccess {
+    background-color: @successSoft@;
+    border: none;
+    border-radius: 10px;
+}
+
+QLabel#iconGlyph {
+    qproperty-scaledContents: true;
+}
+
+/* ---------- Inputs ---------- */
+QLineEdit, QComboBox {
+    background-color: @surfaceAlt@;
+    border: 1px solid @borderStrong@;
+    border-radius: 8px;
+    padding: 8px 11px;
+    min-height: 20px;
+    color: @textPrimary@;
+}
+
+QLineEdit:focus, QComboBox:focus {
+    border-color: @accent@;
+}
+
+QComboBox::drop-down {
+    border: none;
+    width: 28px;
+}
+
+QComboBox QAbstractItemView {
+    background-color: @surfaceAlt@;
+    border: 1px solid @borderStrong@;
+    selection-background-color: @accentSoft@;
+    selection-color: @textPrimary@;
+    outline: none;
+}
+
+/* ---------- Buttons ---------- */
+QPushButton {
+    background-color: @surfaceAlt@;
+    border: 1px solid @borderStrong@;
+    border-radius: 9px;
+    padding: 8px 14px;
+    font-size: 14px;
+    font-weight: 500;
+    color: @textPrimary@;
+}
+
+QPushButton:hover {
+    background-color: @surfaceAltHover@;
+}
+
+QPushButton:pressed {
+    background-color: @accentSoft@;
+    border-color: @accent@;
+}
+
+QPushButton:disabled {
+    background-color: @surfaceAlt@;
+    color: @textMuted@;
+    border-color: @borderStrong@;
+}
+
+QPushButton#primary {
+    background-color: @accent@;
+    border: none;
+    border-radius: 9px;
+    padding: 10px 18px;
+    font-weight: 600;
+    color: #FFFFFF;
+}
+
+QPushButton:focus, QAbstractButton#navButton:focus, QAbstractButton#modeButton:focus {
+    outline: none;
+    border: 1px solid @accent@;
+}
+
+QPushButton#primary:hover {
+    background-color: @accentHover@;
+}
+
+QPushButton#primary:pressed {
+    background-color: @accentPressed@;
+}
+
+QPushButton#primary:disabled {
+    background-color: @surfaceAlt@;
+    color: @textMuted@;
+}
+
+QPushButton#ghost {
+    background: transparent;
+    border: none;
+    padding: 7px 10px;
+    color: @textSecondary@;
+}
+
+QPushButton#ghost:hover {
+    background-color: @surfaceAlt@;
+    color: @textPrimary@;
+}
+
+QPushButton#ghost:pressed {
+    background-color: @accentSoft@;
+}
+
+QPushButton#danger {
+    background-color: @danger@;
+    border: none;
+    border-radius: 9px;
+    padding: 9px 16px;
+    font-weight: 600;
+    color: #FFFFFF;
+}
+
+QPushButton#danger:hover {
+    background-color: @dangerHover@;
+}
+
+QPushButton#danger:pressed {
+    background-color: @dangerPressed@;
+}
+
+QPushButton#danger:disabled {
+    background-color: @surfaceAlt@;
+    color: @textMuted@;
+}
+
+QPushButton#dangerOutline {
+    background: transparent;
+    border: 1px solid @danger@;
+    color: @dangerText@;
+}
+
+QPushButton#dangerOutline:hover {
+    background-color: @dangerSoft@;
+}
+
+QPushButton#dangerOutline:disabled {
+    border-color: @borderStrong@;
+    color: @textMuted@;
+    background: transparent;
+}
+
+/* Mode selector cards (Connect) */
+QAbstractButton#modeButton {
+    background-color: @surfaceAlt@;
+    border: 1px solid @cardBorder@;
+    border-radius: 12px;
+}
+
+QAbstractButton#modeButton:hover {
+    background-color: @surfaceAltHover@;
+    border-color: @borderStrong@;
+}
+
+QAbstractButton#modeButton:checked {
+    background-color: @accentSoft@;
+    border-color: @accent@;
+}
+
+/* Auth pills */
+QPushButton#pill {
+    background-color: @surfaceAlt@;
+    border: 1px solid @cardBorder@;
+    border-radius: 15px;
+    padding: 7px 14px;
+    font-size: 13px;
+    color: @textSecondary@;
+}
+
+QPushButton#pill:hover {
+    background-color: @surfaceAltHover@;
+    border-color: @borderStrong@;
+    color: @textPrimary@;
+}
+
+QPushButton#pill:checked {
+    background-color: @accentSoft@;
+    border-color: @accent@;
+    color: @accentText@;
+}
+
+QProgressBar {
+    background-color: @surfaceAlt@;
+    border: none;
+    border-radius: 4px;
+    max-height: 8px;
+}
+
+QProgressBar::chunk {
+    background-color: @accent@;
+    border-radius: 4px;
+}
+
+/* ---------- Viewer ---------- */
+QDialog#viewer {
+    background-color: #05070B;
+}
+
+QWidget#viewerToolbar {
+    background-color: @surface@;
+    border-bottom: 1px solid @cardBorder@;
+}
+
+QLabel#viewerScreen {
+    background-color: #05070B;
+    color: #F2F5FB;
+}
+
+QLabel#statsChip {
+    font-size: 12px;
+    color: @textPrimary@;
+    background-color: @surfaceAlt@;
+    border: 1px solid @borderStrong@;
+    border-radius: 9px;
+    padding: 6px 10px;
+}
+
+QToolTip {
+    background-color: @surfaceAlt@;
+    color: @textPrimary@;
+    border: 1px solid @borderStrong@;
+    padding: 6px 8px;
+}
+
+QMessageBox {
+    background-color: @surface@;
+}
+
+QScrollBar:vertical {
+    background: transparent;
+    width: 10px;
+    margin: 2px;
+}
+
+QScrollBar::handle:vertical {
+    background: @borderStrong@;
+    border-radius: 5px;
+    min-height: 30px;
+}
+
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    background: transparent;
+    height: 0;
 }

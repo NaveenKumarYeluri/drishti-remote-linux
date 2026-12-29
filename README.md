@@ -20,6 +20,8 @@ scripts/build.sh run-app
 3. Choose the authentication type and select **Connect**. The host may need to approve the request.
 4. The window shows live video. Press **F11** for fullscreen, or select **Disconnect** in the viewer or **End session** on the Sessions page.
 
+The Linux interface follows the Windows edition’s layout. Select Dark, Light, or System under **Settings**.
+
 The app requests view-only access for every session. Input, clipboard, file transfer, chat, and audio controls are not exposed in this preview. A Linux desktop can run the controller on X11 or Wayland; desktop hosting is still in development.
 
 ## Run the relay

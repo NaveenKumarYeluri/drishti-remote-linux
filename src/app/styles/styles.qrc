@@ -2,4 +2,7 @@
     <qresource prefix="/styles">
         <file>theme.qss</file>
     </qresource>
+    <qresource prefix="/branding">
+        <file alias="drishti-icon.svg">../../../assets/branding/drishti-icon.svg</file>
+    </qresource>
 </RCC>
