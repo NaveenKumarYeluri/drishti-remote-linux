@@ -148,7 +148,7 @@ void ControllerService::connectRelay(const QString &relayUrl, const QString &tar
         m_relayClient->openSession(m_pendingTargetId, m_options.controllerName,
                                    m_options.enableP2P);
     });
-    connect(m_relayClient, &RelayClient::sessionOpened, this,
+    connect(m_relayClient, &RelayClient::sessionCreated, this,
             [this, secret, authMode, viewOnly](RelaySessionTransport *relayTransport) {
                 if (!relayTransport) {
                     return;
@@ -202,7 +202,7 @@ void ControllerService::beginHandshake(Transport *transport, const QString &secr
         m_options.approvalTimeoutMs, this);
     connect(handshake, &SessionHandshake::controllerFinished, this,
             [self](const ControllerHandshakeResult &result) {
-                if (self) {
+                if (self && self->m_state == State::AwaitingHandshake) {
                     self->onHandshakeFinished(result);
                 }
             });
@@ -211,8 +211,8 @@ void ControllerService::beginHandshake(Transport *transport, const QString &secr
 void ControllerService::onHandshakeFinished(const ControllerHandshakeResult &result)
 {
     if (!result.success || !result.session) {
-        cleanupTransport();
         m_state = State::Idle;
+        cleanupTransport();
         emit failed(result.errorCode.isEmpty() ? QStringLiteral("handshake_failed") : result.errorCode,
                     result.errorMessage);
         return;
@@ -254,13 +254,16 @@ void ControllerService::cleanupTransport()
         m_session->disconnect(this);
         m_session.reset();
     }
-    if (m_transport) {
-        m_transport->disconnect(this);
-        if (m_transport->isOpen()) {
-            m_transport->close(QStringLiteral("closed"));
+    const QPointer<Transport> transport = m_transport;
+    m_transport.clear();
+    if (transport) {
+        transport->disconnect(this);
+        if (transport->isOpen()) {
+            transport->close(QStringLiteral("closed"));
         }
-        m_transport->deleteLater();
-        m_transport.clear();
+        if (transport) {
+            transport->deleteLater();
+        }
     }
     if (m_relayClient) {
         m_relayClient->disconnect(this);
@@ -272,11 +275,11 @@ void ControllerService::cleanupTransport()
 
 void ControllerService::disconnectFromHost()
 {
+    const bool wasActive = m_state != State::Idle;
+    m_state = State::Idle;
     if (m_session && !m_session->isClosed()) {
         m_session->close(QStringLiteral("disconnect"));
     }
-    const bool wasActive = m_state != State::Idle;
-    m_state = State::Idle;
     cleanupTransport();
     if (wasActive) {
         emit closed(QStringLiteral("disconnect"));

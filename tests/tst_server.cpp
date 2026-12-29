@@ -1,11 +1,16 @@
 #include "core/protocol/guid.h"
 #include "core/protocol/rules.h"
 #include "core/protocol/signaling.h"
+#include "core/platform/abstractions.h"
+#include "core/services/controller_service.h"
+#include "core/services/host_service.h"
 #include "core/transport/relay_client.h"
 #include "core/transport/transport.h"
 #include "server/relay_server.h"
 
 #include <QElapsedTimer>
+#include <QBuffer>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSignalSpy>
@@ -16,6 +21,25 @@
 using namespace drishti;
 
 namespace {
+
+class PreviewScreen : public IScreenCapture {
+public:
+    QList<DisplayInfo> displays() override
+    {
+        return {{.name = QStringLiteral("Preview Screen"), .width = 32, .height = 24, .primary = true}};
+    }
+
+    bool capture(const DisplayInfo &display, int quality, double, bool, CapturedScreen &out) override
+    {
+        QImage image(display.width, display.height, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        out.width = image.width();
+        out.height = image.height();
+        out.frameHash = 1;
+        QBuffer buffer(&out.jpeg);
+        return buffer.open(QIODevice::WriteOnly) && image.save(&buffer, "JPEG", quality);
+    }
+};
 
 struct HttpResult {
     int status = 0;
@@ -208,6 +232,50 @@ private slots:
         QVERIFY(UdpReflection::parseResponse(response, nonce, ipv4, port));
         QCOMPARE(port, client.localPort());
         QCOMPARE(ipv4, static_cast<quint32>(0x7f000001));
+    }
+
+    void controllerReceivesViewOnlyVideoOverRelay()
+    {
+        RelayServer relay(QHostAddress::LocalHost, 0);
+        QVERIFY(relay.listen());
+
+        PreviewScreen screen;
+        HostOptions options;
+        options.deviceId = QStringLiteral("123456789");
+        options.displayName = QStringLiteral("Meera-PC");
+        options.relayUrl = QStringLiteral("ws://127.0.0.1:%1").arg(relay.port());
+        options.enableDirectListener = false;
+        options.enableLanDiscovery = false;
+        options.enableP2P = false;
+        options.screen = &screen;
+        HostService host(options);
+        connect(&host, &HostService::consentRequested, &host, [](ConsentPrompt *prompt) {
+            QVERIFY(prompt->viewOnly());
+            QTimer::singleShot(0, prompt, &ConsentPrompt::allow);
+        });
+        host.start();
+        QTRY_VERIFY_WITH_TIMEOUT(relay.hub()->isHostOnline(options.deviceId), 4000);
+
+        ControllerOptions controllerOptions;
+        controllerOptions.controllerName = QStringLiteral("Aarav-Laptop");
+        controllerOptions.enableP2P = false;
+        ControllerService controller(controllerOptions);
+        QImage received;
+        QSignalSpy failure(&controller, &ControllerService::failed);
+        QSignalSpy consent(&host, &HostService::consentRequested);
+        connect(&controller, &ControllerService::videoFrameReceived, &controller, [&received](const VideoFramePacket &frame) {
+            received = QImage::fromData(frame.data, "JPEG");
+        });
+        controller.connectRelay(options.relayUrl, options.deviceId, host.securityCode(), QStringLiteral("code"), true);
+        QTRY_VERIFY_WITH_TIMEOUT(!received.isNull() || !failure.isEmpty(), 4000);
+        QVERIFY2(failure.isEmpty(), qPrintable(failure.value(0).value(1).toString()));
+        QCOMPARE(consent.size(), 1);
+        QCOMPARE(received.size(), QSize(32, 24));
+        QVERIFY(controller.isViewOnly());
+        QCOMPARE(controller.sessionInfo().hostName, options.displayName);
+        QVERIFY(!controller.sendMouseMove(0.5, 0.5));
+        controller.disconnectFromHost();
+        QTRY_COMPARE_WITH_TIMEOUT(relay.hub()->activeSessions(), 0, 4000);
     }
 
     void webSocketRelayEndToEnd()

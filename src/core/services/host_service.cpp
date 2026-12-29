@@ -203,7 +203,7 @@ void HostService::setupRelay()
     connect(m_relay, &RelayClient::registered, this, &HostService::onRelayRegistered);
     connect(m_relay, &RelayClient::registrationFailed, this, &HostService::onRelayRegistrationFailed);
     connect(m_relay, &RelayClient::connectionClosed, this, &HostService::onRelayConnectionClosed);
-    connect(m_relay, &RelayClient::sessionCreated, this, &HostService::onRelaySessionCreated);
+    connect(m_relay, &RelayClient::sessionOpened, this, &HostService::onRelaySessionCreated);
     m_relay->connectAndRegister();
     emit statusChanged();
 }
