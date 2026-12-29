@@ -25,7 +25,7 @@ option(DRISHTI_BUILD_SERVER "Build the DrishtiRelay server" ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Core Network Gui WebSockets)
 if(DRISHTI_BUILD_APP)
-    find_package(Qt6 REQUIRED COMPONENTS Widgets DBus Svg)
+    find_package(Qt6 REQUIRED COMPONENTS Widgets DBus Svg Concurrent)
 endif()
 if(DRISHTI_BUILD_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test)

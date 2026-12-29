@@ -4,46 +4,23 @@ Drishti Remote works without a server on a LAN (direct TCP + discovery). For con
 
 ## Requirements
 
-- A Linux or Windows host with Docker, or the published `DrishtiRelay` binary (no runtime to install — the release archive is self-contained).
+- A host with Docker, or Linux with a `DrishtiRelay` build and its system runtime libraries.
 - An inbound TCP port for WebSockets: `47800` by default.
 - Optional: an inbound UDP port on the same relay host for P2P hole punching endpoint reflection: `47800` by default (the same numeric port as the WebSocket port, or set `DRISHTI_UDP_PORT`). Without it, sessions still work through the relay; P2P is simply not attempted.
 - For internet use, a DNS name and TLS certificate. Use `wss://` in the app.
 
 Resource target: ~20–60 MB RAM idle for the relay process. There is no database.
 
-## Quick decision guide
-
-- **The in-app relay buttons** in Drishti Remote **Settings → Local relay server** use the bundled `relay/DrishtiRelay` binary from the release tarball. No separate runtime is needed. When the card says **Relay server ready**, click **Start**, then **Pause/Resume**, **Stop**, or **Close** as needed.
-- **If the card says the relay files are missing:** re-extract the full app tarball (keep the `relay/` folder next to `DrishtiRemote`), or use a standalone relay (below), then click **Refresh**.
-- Full novice walkthrough and troubleshooting: see the **Relay server: beginner's step-by-step** section in the [README](../README.md#relay-server-beginners-step-by-step).
-
 ## Linux local quick start (no Docker)
 
-From the repository root:
-
 ```bash
-# Foreground; Ctrl+C stops it. Builds the server first if needed.
-scripts/relay.sh
-
-# Or background mode: start, check, stop
-scripts/relay.sh -b
-scripts/relay.sh -s
-scripts/relay.sh -x
+scripts/build.sh
+scripts/relay.sh foreground   # Ctrl+C stops it
 ```
 
-- The server listens on `0.0.0.0:47800`; `-p 49000` changes the port and `-B` forces a rebuild.
-- Logs and the background PID file live in `~/.local/state/drishti-remote/` (`relay.log`, `relay.err.log`, `relay.pid`).
-- App: default **Relay URL** is `ws://127.0.0.1:47800`; turn on **Enable relay** in Settings.
-- Another machine on the same Wi-Fi: set its **Relay URL** to `ws://<this-PC-IP>:47800`, allow inbound TCP `47800` in the firewall (and UDP `47800` if you want P2P hole punching), and connect with the PC's 9-digit device ID.
+Use `scripts/relay.sh background`, `scripts/relay.sh status`, and `scripts/relay.sh stop` for a background instance. Logs and the PID file live in `~/.local/state/drishti-remote/`. Set `DRISHTI_URLS` to change the bind address or port.
 
-## In-app local relay controls (Linux app)
-
-The app can manage a local relay process from **Settings → Local relay server** without Docker or a separate terminal. It uses the bundled self-contained `relay/DrishtiRelay` binary; development builds find `build/server/DrishtiRelay`. When the binary is missing the buttons are disabled and the card explains what is needed.
-
-- **Start** launches the server on `0.0.0.0` and the port from **Relay URL** (for example `ws://127.0.0.1:47800`), using a random per-launch token for the loopback control endpoint. Only plain `ws://` root URLs on a valid port can be started locally; use a TLS reverse proxy for `wss://` in production. The server also binds UDP on the same numeric port for P2P reflection; if that UDP port is unavailable the relay still runs in relay-only mode.
-- **Pause / Resume** refuses new host registrations (`register_failed` with `relay_paused`) and controller connect requests (`connect_failed` with `relay_paused`), while existing paired sessions keep relaying.
-- **Stop** asks the server to shut down gracefully over the authenticated loopback endpoint. **Close** kills the relay process immediately and disconnects active sessions.
-- The relay process is also stopped when the app exits. Its stdout/stderr is captured for failure details and lifecycle actions are written to the app log (no tokens or session content).
+The Linux controller does not start the relay for you. Save the relay URL under **Settings** and choose **Device ID through relay** in **Connect**. The host must register with the same relay. Other machines need the relay machine's reachable address; `127.0.0.1` is local to each machine.
 
 ## Option A: Docker Compose (recommended for servers)
 
@@ -74,7 +51,7 @@ docker compose up -d
 
 ## Option B: release binary
 
-Download `DrishtiRelay-linux-x64.tar.gz` from the [releases page](https://github.com/NaveenKumarYeluri/drishti-remote-linux/releases), extract it, and run `./DrishtiRelay` (or `./relay/DrishtiRelay` inside the app tarball). The archive is self-contained; no Qt installation is required.
+Download `DrishtiRelay-linux-x64.tar.gz` from the [releases page](https://github.com/NaveenKumarYeluri/drishti-remote-linux/releases), extract it, and run `./DrishtiRelay` (or `./relay/DrishtiRelay` inside the app tarball). The archive requires the Qt and OpenSSL runtime libraries.
 
 Configuration (environment variables):
 
@@ -110,7 +87,7 @@ Then `systemctl enable --now drishti-relay`. Bind to `127.0.0.1` instead when a 
 
 ## TLS with a reverse proxy
 
-Use a reverse proxy for HTTPS/WSS. Caddy is the simplest option; an example is in [`deploy/Caddyfile.example`](../deploy/Caddyfile.example):
+Use a reverse proxy for HTTPS/WSS. For Caddy, use:
 
 ```caddyfile
 relay.example.com {
@@ -185,7 +162,7 @@ For large deployments, run multiple relay instances behind a load balancer with 
 - **`host_busy`** — the host already has 8 sessions.
 - **`rate_limited`** — too many connect attempts in a minute; wait and retry.
 - **TLS issues** — browsers/apps reject self-signed certificates. Use a trusted certificate or a private CA installed on both machines.
-- **Port 47800 already in use** — another relay is running (in-app, standalone, Docker, or `scripts/relay.sh`). Stop the other one, or change **Relay URL** to another port such as `ws://127.0.0.1:49000` on **all** devices.
+- **Port 47800 already in use** — another relay is running (standalone, Docker, or `scripts/relay.sh`). Stop the other one, or change **Relay URL** to another port such as `ws://127.0.0.1:49000` on **all** devices.
 
 ## Security notes
 

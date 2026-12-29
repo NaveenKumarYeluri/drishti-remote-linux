@@ -6,6 +6,9 @@ add_executable(DrishtiRemote
     main.cpp
     main_window.h
     main_window.cpp
+    viewer_window.h
+    viewer_window.cpp
+    styles/styles.qrc
 )
 
 target_link_libraries(DrishtiRemote PRIVATE
@@ -18,6 +21,7 @@ target_link_libraries(DrishtiRemote PRIVATE
     Qt6::WebSockets
     Qt6::DBus
     Qt6::Svg
+    Qt6::Concurrent
 )
 
 target_include_directories(DrishtiRemote PRIVATE

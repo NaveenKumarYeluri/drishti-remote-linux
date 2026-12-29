@@ -2,13 +2,13 @@
 
 > **This file is the single source of truth for the project.** Update it whenever architecture, status, commands, or decisions change. Other AIs/developers should read this first, then [docs/](docs/).
 
-Last updated: 2026-12-26
+Last updated: 2026-12-29
 
 ## 1. What we are building
 
 **Drishti Remote — Linux edition** (दृष्टि = "vision/sight") is the Linux port of the open-source remote desktop application Drishti Remote.
 
-- **Now:** Linux x86-64 desktop app (host + controller in one app) with a Qt Widgets UI, plus the self-hosted relay server.
+- **Now:** Qt Widgets view-only controller over direct TCP or shared relay, plus the self-hosted relay. The next milestone is attended X11 hosting. The full host/controller app is the product goal.
 - **Interoperability (hard requirement):** wire-compatible with the Windows edition (`https://github.com/NaveenKumarYeluri/drishti-remote`, .NET 11 + Avalonia) — same protocol v1, same 9-digit device IDs, same relay server, Linux ⇄ Windows sessions in both directions.
 - **Derivation:** the protocol design, relay behavior, feature set, tests structure, branding, and docs are adapted from the upstream Windows edition (AGPL-3.0-or-later). All C++ code in this repo is a from-scratch implementation of the same wire protocol; the Linux platform layer, packaging, scripts, and CI are new. See [NOTICE.md](NOTICE.md).
 - **License:** GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later).
@@ -49,7 +49,7 @@ Last updated: 2026-12-26
 - **Small, meaningful commits.** One feature or bug fix per commit with conventional prefixes: `feat(core):`, `feat(app):`, `feat(platform):`, `feat(server):`, `fix(...)`, `test(...)`, `build:`, `ci:`, `docs:`, `chore:`. Never squash unrelated work. Commit only after the related build/tests pass (or clearly note WIP in the body).
 - The upstream repository URL and its GitHub account name appear only where attribution/docs require it (README, NOTICE, updater constants) — that is a public project reference, not personal data.
 
-## 5. Repository layout
+## 5. Target repository layout
 
 ```
 CMakeLists.txt                          Root build (Qt6, OpenSSL, ctest)
@@ -117,11 +117,11 @@ The architecture mirrors the upstream Windows edition ([docs/ARCHITECTURE.md](do
 ### C++/Qt implementation model (differs from upstream's async/await)
 
 - Networking runs on Qt's event loop (async, non-blocking). Each session is a QObject state machine driven by readyRead/socket signals — no blocking waits anywhere.
-- Heavy work (JPEG encode/decode, capture, scaling) runs on `QThreadPool` workers and posts results back through queued signals.
-- View models are plain QObjects with properties/signals, so tests drive logic headlessly (same idea as upstream's headless view-model tests); widgets bind to them.
+- The viewer decodes JPEG off the GUI thread with Qt Concurrent, keeping at most one pending frame. Moving host capture and encoding off the event loop is still planned.
+- The current widgets use the controller service directly; separate view models are planned.
 - All protocol structs use explicit little-endian encode/decode helpers (no reliance on host byte order).
 
-### Linux-specific design
+### Linux-specific design (includes planned components)
 
 | Concern | Design |
 |---|---|
@@ -161,16 +161,16 @@ cmake --build build -j2
 ctest --test-dir build --output-on-failure
 ```
 
-- App data: `~/.config/drishti-remote/settings.json`; logs `~/.local/state/drishti-remote/logs/drishti.log` (rotating, 5 × 512 KB).
-- Relay dev run: `./build/server/DrishtiRelay` → `http://127.0.0.1:47800`, `curl /healthz` to verify.
+- App data: `~/.config/drishti-remote/settings.json`.
+- Relay dev run: `./build/src/server/DrishtiRelay` → `http://127.0.0.1:47800`, `curl /healthz` to verify.
 - Local relay logs/PID (background helper): `~/.local/state/drishti-remote/relay.log`, `relay.err.log`, `relay.pid`.
 
 ## 8. CI/CD
 
 - The relay container builds with `DRISHTI_BUILD_APP=OFF` and `DRISHTI_BUILD_TESTS=OFF`, so it does not require desktop or QtTest build dependencies.
 
-- `.github/workflows/ci.yml`: Ubuntu runner — configure, capped build, full ctest run (junit artifact), Docker relay image build + `/healthz` smoke test, and a release-packaging smoke check.
-- `.github/workflows/release.yml`: on tag `v*` — build/test, package the app with bundled Qt/OpenSSL libs (`scripts/package.sh`), build the AppImage, assemble `DrishtiRemote-linux-x64.tar.gz` + `.sha256` and `DrishtiRemote-linux-x64.AppImage` + `.sha256`, relay-only `DrishtiRelay-linux-x64.tar.gz` + `.sha256`, attach to the GitHub release. Tag version is stamped into the app build.
+- `.github/workflows/ci.yml`: Ubuntu Debug build, CTest, Alpine relay image build, and HTTP `/healthz` smoke test.
+- `.github/workflows/release.yml`: tag-triggered tarballs with SHA-256 files. AppImage, bundled libraries, and tag version stamping are pending.
 - See [docs/BUILD_AND_CI.md](docs/BUILD_AND_CI.md) for details and the release checklist.
 
 ## 9. Status checklist
@@ -193,27 +193,25 @@ ctest --test-dir build --output-on-failure
 - [x] Pause mode + loopback control endpoint + UDP reflector (DRR1/DRA1)
 
 ### Phase 3 — Linux platform layer
-- [x] LinuxPaths, LinuxSession, XdgAutostart
-- [x] X11 capture (monitors/cursor/resize/JPEG/hash), X11 XTest input + VK mapping
-- [x] LinuxClipboard (QClipboard text/PNG/uri-list)
-- [x] PulseAudio capture/playback, AudioPcmConverter wiring
-- [x] Wayland portal capture + uinput input (best-effort, graceful unavailability)
+- [x] LinuxPaths, LinuxSession, XdgAutostart helpers
+- [x] Initial X11 capture, XTest input, Qt clipboard, and PulseAudio implementations
+- [ ] Harden X11 capture and wire attended hosting into the app
+- [ ] Complete keyboard mapping and audio monitor handling
+- [ ] Wayland portal capture and uinput input
 
 ### Phase 4 — App (Qt Widgets)
-- [x] MainWindow shell + five pages, QSS dark/light theme, vector icons
-- [x] Consent dialog, ViewerWindow (presets, stats, fullscreen, view-only), HostChatWindow
-- [x] File transfer UI (send/offer/receive/resume), clipboard sync UI, notices
-- [x] Session recorder + player, Recordings card
-- [x] Settings (names, hosting toggles, relay URL, local relay card, unattended, logs, recordings, updates)
-- [x] Linux updater (tar.gz + sha256 + apply-update.sh), LocalRelayManager, XDG autostart toggle
+- [x] MainWindow with five scrollable pages, packaged dark stylesheet, and settings persistence
+- [x] Direct and relay view-only controller, live JPEG viewer, fullscreen and disconnect
+- [ ] Host consent dialog and sharing controls; viewer display selection, presets and stats; light theme and icons
+- [ ] Chat, file transfer, clipboard, audio and recording UI
+- [ ] Address book, history, diagnostics, local relay controls, autostart and updater UI
 
 ### Phase 5 — Packaging, CI, docs, release
-- [x] scripts/build.sh, relay.sh, package.sh; deploy/ (systemd, desktop entry, udev, Caddy, AppImage)
-- [x] Dockerfile, docker-compose.yml, .dockerignore
-- [x] .github/workflows ci.yml + release.yml
-- [x] README/docs updated to shipped state; push to GitHub once green
-- [ ] Publish v0.1.0 pre-release tag and verify release assets end-to-end
-- [ ] Manual interactive self-test on two machines (Linux⇄Linux and Linux⇄Windows) — blocked on a second machine
+- [x] Capped build helper, relay helper, tarball script, systemd and udev files
+- [x] Public GitHub repository, Ubuntu CI, relay container and `/healthz` smoke test
+- [ ] Bundled libraries, AppImage, complete desktop integration, version stamping
+- [ ] Publish a pre-release tag and verify release assets end-to-end
+- [ ] Interactive Linux-to-Linux and Linux-to-Windows verification
 
 ### Phase 6 — later
 - [ ] Flatpak packaging, distro packages

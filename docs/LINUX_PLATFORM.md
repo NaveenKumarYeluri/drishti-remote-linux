@@ -2,6 +2,8 @@
 
 This document describes `src/platform` (`drishti_platform`): how Drishti Remote captures the screen, injects input, synchronizes the clipboard, captures/plays audio, and stores data on Linux. For the wire protocol see [PROTOCOL.md](PROTOCOL.md); for the overall design see [ARCHITECTURE.md](ARCHITECTURE.md).
 
+The current desktop app is a controller and does not use these backends to host sessions. The X11, clipboard, PulseAudio, and XDG code exists in `src/platform`; this document also describes planned behavior, including the Wayland portal and uinput backends. See [ROADMAP.md](ROADMAP.md) for current status.
+
 ## Capability detection
 
 At startup `LinuxSession` reads `XDG_SESSION_TYPE`, `WAYLAND_DISPLAY`, and `DISPLAY` and classifies the session:

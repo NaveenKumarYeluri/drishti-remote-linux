@@ -1,6 +1,6 @@
 # Architecture
 
-Drishti Remote — Linux edition is a C++20 remote-desktop application split into a reusable protocol core, a Linux platform layer, an optional relay server, and a Qt Widgets desktop app that acts as both host and controller. The wire protocol is identical to the Windows edition.
+Drishti Remote — Linux edition is split into a reusable C++20 protocol core, Linux platform backends, a relay server, and a Qt Widgets app. The current app is a view-only controller; the host service is implemented in the core but is not wired into the app. The project targets the Windows edition's protocol v1. Sections below also describe the planned full desktop app; see [ROADMAP.md](ROADMAP.md) for implementation status.
 
 ## Targets
 
