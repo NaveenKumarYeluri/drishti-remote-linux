@@ -27,6 +27,7 @@ struct ControllerSessionInfo {
     bool supportsClipboard = false;
     bool supportsFileTransfer = false;
     bool supportsAudio = false;
+    QString authMode = QStringLiteral("code");
     TransportKind transportKind = TransportKind::DirectTcp;
 };
 
@@ -54,6 +55,7 @@ public:
     // Stream control
     void selectDisplay(int index);
     void setStreamSettings(int quality, int maxFps, double scale, bool paused);
+    bool sendPing(int id);
 
     // Input (blocked in view-only or when disconnected)
     bool sendMouseMove(double nx, double ny);
@@ -84,6 +86,7 @@ signals:
     void closed(const QString &reason);
     void videoFrameReceived(const drishti::VideoFramePacket &frame);
     void audioReceived(const QByteArray &pcm);
+    void pongReceived(int id);
     void clipboardTextReceived(const QString &text);
     void clipboardImageReceived(const QByteArray &png);
     void clipboardFilesReceived(const QStringList &paths);
@@ -154,6 +157,7 @@ private:
     ControllerOptions m_options;
     State m_state = State::Idle;
     bool m_requestedViewOnly = false;
+    QString m_requestedAuthMode = QStringLiteral("code");
     ControllerSessionInfo m_info;
     QPointer<Transport> m_transport;
     std::shared_ptr<SecureSession> m_session;

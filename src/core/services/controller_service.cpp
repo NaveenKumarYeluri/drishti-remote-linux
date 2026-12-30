@@ -97,6 +97,7 @@ void ControllerService::connectDirect(const QString &host, int port, const QStri
         return;
     }
     m_requestedViewOnly = viewOnly;
+    m_requestedAuthMode = authMode;
     m_state = State::Connecting;
     emit connecting();
     TcpTransport *transport = TcpTransport::connectToHost(host.trimmed(), port, this);
@@ -128,6 +129,7 @@ void ControllerService::connectRelay(const QString &relayUrl, const QString &tar
         m_options.controllerName = QStringLiteral("Controller");
     }
     m_requestedViewOnly = viewOnly;
+    m_requestedAuthMode = authMode;
     m_pendingTargetId = targetDeviceId;
     m_relayUrl = relayUrl;
     m_state = State::Connecting;
@@ -220,6 +222,7 @@ void ControllerService::onHandshakeFinished(const ControllerHandshakeResult &res
     m_session = result.session;
     m_info = ControllerSessionInfo {};
     m_info.viewOnly = result.viewOnly || m_requestedViewOnly;
+    m_info.authMode = m_requestedAuthMode;
     m_info.transportKind = m_session->transportKind();
     m_state = State::Connected;
     m_supportsClipboard = false;
@@ -382,6 +385,7 @@ void ControllerService::handleControl(const ControlMessage &message)
         return;
     }
     if (type == QLatin1String(ControlTypes::kPong)) {
+        emit pongReceived(message.id);
         return;
     }
     if (type == QLatin1String(ControlTypes::kChat)) {
@@ -552,6 +556,18 @@ void ControllerService::setStreamSettings(int quality, int maxFps, double scale,
     msg.scale = qBound(0.25, scale, 1.0);
     msg.paused = paused;
     sendControl(msg);
+}
+
+bool ControllerService::sendPing(int id)
+{
+    if (!m_session || m_session->isClosed()) {
+        return false;
+    }
+    ControlMessage msg;
+    msg.type = QString::fromLatin1(ControlTypes::kPing);
+    msg.id = id;
+    msg.timestampMs = QDateTime::currentMSecsSinceEpoch();
+    return sendControl(msg);
 }
 
 // ---- Clipboard ----

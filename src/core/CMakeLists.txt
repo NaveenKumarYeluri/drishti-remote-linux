@@ -23,6 +23,8 @@ add_library(drishti_core STATIC
     services/host_session_runner.cpp services/host_session_runner.h
     services/host_service.cpp services/host_service.h
     services/controller_service.cpp services/controller_service.h
+    services/connection_quality.cpp services/connection_quality.h
+    services/session_diagnostics.cpp services/session_diagnostics.h
 )
 
 target_include_directories(drishti_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

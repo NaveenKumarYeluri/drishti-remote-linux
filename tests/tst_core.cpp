@@ -8,8 +8,10 @@
 #include "core/protocol/guid.h"
 #include "core/protocol/packets.h"
 #include "core/protocol/rules.h"
+#include "core/services/connection_quality.h"
 #include "core/services/controller_service.h"
 #include "core/services/host_options.h"
+#include "core/services/session_diagnostics.h"
 #include "core/services/host_service.h"
 #include "core/session/handshake.h"
 #include "core/session/secure_session.h"
@@ -51,13 +53,22 @@ public:
         d.width = 64;
         d.height = 48;
         d.primary = true;
-        return {d};
+        DisplayInfo second;
+        second.index = 1;
+        second.name = QStringLiteral("Display 2");
+        second.x = 64;
+        second.width = 80;
+        second.height = 60;
+        return {d, second};
     }
     bool capture(const DisplayInfo &display, int jpegQuality, double scale, bool includeCursor,
                  CapturedScreen &out) override
     {
         Q_UNUSED(includeCursor);
         captureThread.store(QThread::currentThread());
+        lastDisplayWidth.store(display.width);
+        lastQuality.store(jpegQuality);
+        lastScale.store(scale);
         ++captures;
         out.width = qMax(1, static_cast<int>(display.width * scale));
         out.height = qMax(1, static_cast<int>(display.height * scale));
@@ -69,6 +80,9 @@ public:
     }
     int captures = 0;
     std::atomic<QThread *> captureThread{nullptr};
+    std::atomic<int> lastDisplayWidth{0};
+    std::atomic<int> lastQuality{0};
+    std::atomic<double> lastScale{0.0};
 };
 
 class FakeInput : public IInputSink {
@@ -549,6 +563,64 @@ private slots:
         QCOMPARE(dsLeft, dsRight);
     }
 
+    void connectionQualityAndDiagnostics()
+    {
+        using drishti::ConnectionQuality;
+        using drishti::ConnectionQualityRules;
+        QCOMPARE(ConnectionQualityRules::classify(0), ConnectionQuality::Unknown);
+        QCOMPARE(ConnectionQualityRules::classify(-5), ConnectionQuality::Unknown);
+        QCOMPARE(ConnectionQualityRules::classify(1), ConnectionQuality::Excellent);
+        QCOMPARE(ConnectionQualityRules::classify(40), ConnectionQuality::Excellent);
+        QCOMPARE(ConnectionQualityRules::classify(41), ConnectionQuality::Good);
+        QCOMPARE(ConnectionQualityRules::classify(100), ConnectionQuality::Good);
+        QCOMPARE(ConnectionQualityRules::classify(101), ConnectionQuality::Fair);
+        QCOMPARE(ConnectionQualityRules::classify(200), ConnectionQuality::Fair);
+        QCOMPARE(ConnectionQualityRules::classify(201), ConnectionQuality::Poor);
+        QCOMPARE(ConnectionQualityRules::label(ConnectionQuality::Excellent), QStringLiteral("Excellent"));
+        QCOMPARE(ConnectionQualityRules::label(ConnectionQuality::Unknown), QStringLiteral("Unknown"));
+        QCOMPARE(ConnectionQualityRules::labelForRoundTrip(50), QStringLiteral("Good"));
+
+        using drishti::SessionDiagnostics;
+        QCOMPARE(SessionDiagnostics::formatBytes(0), QStringLiteral("0 B"));
+        QCOMPARE(SessionDiagnostics::formatBytes(1023), QStringLiteral("1023 B"));
+        QCOMPARE(SessionDiagnostics::formatBytes(1024), QStringLiteral("1.0 KB"));
+        QCOMPARE(SessionDiagnostics::formatBytes(1536), QStringLiteral("1.5 KB"));
+        QCOMPARE(SessionDiagnostics::formatBytes(1024 * 1024), QStringLiteral("1.0 MB"));
+        QCOMPARE(SessionDiagnostics::formatDuration(-1), QStringLiteral("00:00:00"));
+        QCOMPARE(SessionDiagnostics::formatDuration(3661000), QStringLiteral("01:01:01"));
+
+        SessionDiagnostics diagnostics;
+        diagnostics.appVersion = QStringLiteral("0.1.0");
+        diagnostics.hostName = QStringLiteral("Meera-PC");
+        diagnostics.transport = QStringLiteral("Relay connection");
+        diagnostics.authentication = QStringLiteral("One-time code");
+        diagnostics.connected = true;
+        diagnostics.roundTripMs = 25;
+        diagnostics.frameWidth = 1366;
+        diagnostics.frameHeight = 768;
+        diagnostics.fps = 18;
+        diagnostics.framesReceived = 120;
+        diagnostics.bytesReceived = 524288;
+        diagnostics.durationMs = 61000;
+        diagnostics.generatedAtUtc = QDateTime::fromString(QStringLiteral("2026-12-30T10:15:30Z"), Qt::ISODate);
+        const QString text = diagnostics.toText();
+        QVERIFY(text.contains(QStringLiteral("Drishti Remote session diagnostics")));
+        QVERIFY(text.contains(QStringLiteral("Generated: 2026-12-30 10:15:30 UTC")));
+        QVERIFY(text.contains(QStringLiteral("App version: 0.1.0")));
+        QVERIFY(text.contains(QStringLiteral("Status: Connected")));
+        QVERIFY(text.contains(QStringLiteral("Host: Meera-PC")));
+        QVERIFY(text.contains(QStringLiteral("Transport: Relay connection")));
+        QVERIFY(text.contains(QStringLiteral("Authentication: One-time code")));
+        QVERIFY(text.contains(QStringLiteral("Quality: Excellent (RTT 25 ms)")));
+        QVERIFY(text.contains(QStringLiteral("Stream: 1366x768 at 18 fps")));
+        QVERIFY(text.contains(QStringLiteral("Received: 120 frames, 512.0 KB")));
+        QVERIFY(text.contains(QStringLiteral("Duration: 00:01:01")));
+
+        SessionDiagnostics waiting;
+        QVERIFY(waiting.toText().contains(QStringLiteral("Quality: Unknown (no ping response yet)")));
+        QVERIFY(waiting.toText().contains(QStringLiteral("Stream: waiting for video")));
+    }
+
     void hostControllerDirectIntegration()
     {
         QTemporaryDir tempDir;
@@ -611,9 +683,21 @@ private slots:
         QVERIFY(screen.captureThread.load() != nullptr);
         QVERIFY(screen.captureThread.load() != QThread::currentThread());
         QCOMPARE(controller.transportKind(), TransportKind::DirectTcp);
+        QCOMPARE(controller.sessionInfo().authMode, QStringLiteral("code"));
         QVERIFY(controller.sessionInfo().supportsClipboard);
         QVERIFY(!controller.sessionInfo().viewOnly);
-        QVERIFY(!controller.sessionInfo().displays.isEmpty());
+        QCOMPARE(controller.sessionInfo().displays.size(), 2);
+
+        // Latency probe and viewer stream/display controls.
+        QSignalSpy pongSpy(&controller, &ControllerService::pongReceived);
+        QVERIFY(controller.sendPing(7));
+        QTRY_COMPARE_WITH_TIMEOUT(pongSpy.count(), 1, 2000);
+        QCOMPARE(pongSpy.at(0).at(0).toInt(), 7);
+        controller.setStreamSettings(84, 24, 0.5, false);
+        QTRY_COMPARE_WITH_TIMEOUT(screen.lastQuality.load(), 84, 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(qFuzzyCompare(screen.lastScale.load(), 0.5), 2000);
+        controller.selectDisplay(1);
+        QTRY_COMPARE_WITH_TIMEOUT(screen.lastDisplayWidth.load(), 80, 2000);
 
         const QString sessionId = sessionAdded.at(0).at(0).value<ActiveHostSession>().id;
         QVERIFY(!sessionId.isEmpty());

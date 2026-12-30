@@ -404,13 +404,17 @@ QLabel#viewerScreen {
     color: #F2F5FB;
 }
 
-QLabel#statsChip {
+QLabel#statsChip, QPushButton#statsChip {
     font-size: 12px;
     color: @textPrimary@;
     background-color: @surfaceAlt@;
     border: 1px solid @borderStrong@;
     border-radius: 9px;
     padding: 6px 10px;
+}
+
+QPushButton#statsChip:hover {
+    background-color: @surfaceAltHover@;
 }
 
 QToolTip {

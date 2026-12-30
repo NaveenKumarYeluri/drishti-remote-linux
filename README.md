@@ -18,7 +18,7 @@ scripts/build.sh run-app
 1. On a host that supports Drishti Remote protocol v1, enable hosting and get its current security code or unattended password.
 2. In Linux **Connect**, choose **Direct address** and enter `host` or `host:port` (default TCP port `47821`). To use a shared relay, save its URL in **Settings**, choose **Device ID through relay**, and enter the host's 9-digit ID.
 3. Choose the authentication type and select **Connect**. The host may need to approve the request.
-4. The window shows live video. Press **F11** for fullscreen, or select **Disconnect** in the viewer or **End session** on the Sessions page.
+4. The window shows live video with connection quality, resolution, frame rate, and round-trip latency. Use the display selector for multi-monitor hosts, choose a stream-quality preset, click the stats chip to copy diagnostics, press **F11** for fullscreen, or select **Disconnect** in the viewer or **End session** on the Sessions page.
 
 The Linux interface follows the Windows edition’s layout. Select Dark, Light, or System under **Settings**.
 

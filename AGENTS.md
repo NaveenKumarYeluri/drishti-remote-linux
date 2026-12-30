@@ -204,7 +204,7 @@ ctest --test-dir build --output-on-failure
 - [x] Windows-style MainWindow with five scrollable pages, branded sidebar, vector glyphs, and Dark/Light/System palettes
 - [x] Direct and relay view-only controller, live JPEG viewer, fullscreen and disconnect
 - [x] Opt-in host sharing controls, rotating code, route status and timed host consent dialog
-- [ ] Viewer display selection and presets
+- [x] Viewer display selection, streaming presets, ping quality and copyable diagnostics
 - [ ] Chat, file transfer, clipboard, audio and recording UI
 - [ ] Address book, history, diagnostics, local relay controls, autostart and updater UI
 

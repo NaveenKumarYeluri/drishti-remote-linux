@@ -911,8 +911,7 @@ void MainWindow::onConnectClicked()
         m_progress->hide();
         m_status->setText(status);
         m_connectBtn->setText(tr("Disconnect"));
-        m_viewer = new ViewerWindow(hostName, this);
-        connect(m_controller, &ControllerService::videoFrameReceived, m_viewer, &ViewerWindow::showFrame);
+        m_viewer = new ViewerWindow(info, m_controller.data(), this);
         connect(m_viewer.data(), &ViewerWindow::finished, this, [this]() { finishConnection(tr("Disconnected.")); });
         updateSessionBanner(status, true);
         m_viewer->show();

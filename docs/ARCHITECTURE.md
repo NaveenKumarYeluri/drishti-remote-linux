@@ -130,7 +130,7 @@ Host status (`HostStatus`) exposes relay state/message, direct listener state/er
 - `MainWindow` ports the Windows edition's Avalonia layout into Qt Widgets: a branded sidebar, a session banner, and scrollable This PC, Connect, Sessions, Settings, and About pages. The QSS resource resolves the Windows theme's light and dark brush colors at runtime.
 - Connect uses `ControllerService` for direct and relay connections with view-only access. The current session can be ended from the banner, Sessions page, or viewer. Settings persists device names, the relay URL, and the theme choice through `SettingsStore`.
 - **This PC** starts `HostService` only after sharing is enabled and X11 is available. It uses `X11ScreenCapture`, requires attended approval, and forces view-only at the handshake. Host capture and JPEG encoding run on a capture worker thread; `X11ScreenCapture` serializes Xlib access with a mutex.
-- `ViewerWindow` decodes JPEG off the GUI thread. It shows fullscreen and disconnect controls, the frame resolution, and the local decode rate.
+- `ViewerWindow` decodes JPEG off the GUI thread. Its toolbar shows the host identity, transport and authentication, a display selector for multi-monitor hosts, four stream-quality presets (Balanced, High quality, Text & office, Low bandwidth), a ping quality/stats chip that copies a `SessionDiagnostics` report, fullscreen (F11), and disconnect. `ControllerService` handles the encrypted `ping`/`pong` probe and exposes `authMode` and transport in `ControllerSessionInfo`.
 
 ## System audio
 

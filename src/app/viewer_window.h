@@ -3,19 +3,32 @@
 #include <QDialog>
 #include <QFutureWatcher>
 #include <QImage>
+#include <QPointer>
+#include <QString>
 
+class QComboBox;
 class QLabel;
+class QPushButton;
 
 namespace drishti {
 
+class ControllerService;
+struct ControllerSessionInfo;
 struct VideoFramePacket;
 
-/// Remote screen viewer, laid out like the Windows edition: a surface-colored toolbar with a
-/// monitor tile, host name, view-only chip and stats on the right, and the screen below.
+/// Remote screen viewer, laid out like the Windows edition: a toolbar with the host identity,
+/// display and stream-quality selectors, copyable diagnostics, fullscreen and disconnect, with
+/// the decoded screen surface below.
 class ViewerWindow : public QDialog {
+    Q_OBJECT
+
 public:
-    explicit ViewerWindow(const QString &hostName, QWidget *parent);
+    explicit ViewerWindow(const ControllerSessionInfo &info, ControllerService *controller,
+                          QWidget *parent = nullptr);
     void showFrame(const VideoFramePacket &frame);
+
+    /// Plain-text connection diagnostics, also copied by clicking the stats chip.
+    QString diagnosticsText() const;
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
@@ -24,16 +37,35 @@ private:
     void decodeNextFrame();
     void refreshImage();
     void updateStats();
+    void sendPing();
+    void selectDisplay(int comboIndex);
+    void applyStreamPreset(int comboIndex);
+    void copyDiagnostics();
 
+    QPointer<ControllerService> m_controller;
+    QString m_hostName;
+    QString m_transportLabel;
+    QString m_authLabel;
+    bool m_viewOnly = false;
+
+    QComboBox *m_displays = nullptr;
+    QComboBox *m_presets = nullptr;
+    QPushButton *m_stats = nullptr;
     QLabel *m_screen = nullptr;
-    QLabel *m_stats = nullptr;
     QImage m_image;
     QFutureWatcher<QImage> m_decoder;
     QByteArray m_pendingFrame;
     bool m_decoding = false;
     qint64 m_frames = 0;
+    qint64 m_framesReceived = 0;
+    qint64 m_bytesReceived = 0;
     qint64 m_lastStatsMs = 0;
+    qint64 m_startedMs = 0;
     double m_fps = 0.0;
+    int m_pingCounter = 0;
+    int m_pendingPingId = -1;
+    qint64 m_pingSentMs = 0;
+    int m_pingMs = 0;
 };
 
 } // namespace drishti
