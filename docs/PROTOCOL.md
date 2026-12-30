@@ -103,7 +103,7 @@ The same handshake runs over direct TCP and relayed sessions. `I` is the SRP ide
 
 - `auth` is `"code"` (attended) or `"password"` (unattended).
 - `name` is trimmed to 64 characters; empty becomes `"Controller"`.
-- `viewOnly` is optional (default `false`). When `true`, the host requests a view-only session: no remote input, clipboard sync, or file transfer for the whole session. Older hosts ignore the unknown field.
+- `viewOnly` is optional (default `false`). When `true`, the controller requests a view-only session: no remote input, clipboard sync, or file transfer for the whole session. Older hosts ignore the unknown field.
 
 ### 2. Host → controller: `challenge`
 
@@ -157,7 +157,7 @@ On Linux the SRP math uses OpenSSL `BIGNUM`; the encoding above (big-endian padd
 
 View-only is negotiated inside the authenticated handshake and then enforced by both endpoints:
 
-1. The controller sends `hello { ..., "viewOnly": true }`. The host records it as `AuthContext::viewOnly`, shows it in the attended consent prompt (title/subtitle/explanation change and the request log appends `(view only)`), and carries it on unattended auto-accept as well.
+1. The controller sends `hello { ..., "viewOnly": true }`. The host records it as `AuthContext::viewOnly`. A host may also require view-only access even if the request omits the flag; the Linux desktop host always does. The host shows it in the attended consent prompt (title/subtitle/explanation change and the request log appends `(view only)`), and carries it on unattended auto-accept as well.
 2. After approval the host sends encrypted `accepted { viewOnly: true }` and `session_info { viewOnly: true, supportsClipboard: false, supportsFileTransfer: false, ... }`. Both handshake result types expose the negotiated `viewOnly` flag.
 3. The host's session pump treats the session as read-only: `mouse_*`, `key`, `text`, `clipboard_get`, `clipboard_set`, binary clipboard text/image packets, and clipboard/file chunks are ignored, no clipboard polling runs, `file_start` (including clipboard file batches) is answered with `file_error` ("File transfer is disabled in view-only sessions."), and `HostService::sendFile` is rejected. `set_stream`, `select_display`, `ping`/`pong`, encrypted `chat`, and host-to-controller audio (when sharing is enabled) remain available so the viewer can still watch and listen comfortably.
 4. The controller applies a local safeguard as well: `ControllerService` computes view-only as `request.viewOnly || handshake.viewOnly || sessionInfo.viewOnly`, forces `supportsClipboard`/`supportsFileTransfer` off, makes typed input/clipboard/image/file helpers return `false` or a failure result, ignores incoming clipboard text/image packets and `FileChunk` packets, and rejects host `host_file_start` offers with `host_file_error`. This keeps the viewer safe even when talking to an older host that does not understand `viewOnly`.

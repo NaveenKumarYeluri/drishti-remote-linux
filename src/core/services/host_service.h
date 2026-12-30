@@ -91,6 +91,7 @@ private:
     QTimer *m_relayRetryTimer = nullptr;
     int m_relayRetryDelayMs = 2000;
     bool m_relayStopping = false;
+    bool m_relayRegistered = false;
 
     QHash<QString, HostSessionRunner *> m_runners;
     QHash<QString, ActiveHostSession> m_active;

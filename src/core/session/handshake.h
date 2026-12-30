@@ -21,6 +21,7 @@ struct HostAuthOptions {
     bool allowUnattended = false;
     SrpVerifier unattendedVerifier;
     std::function<QString()> oneTimeCodeProvider;
+    bool forceViewOnly = false;
 };
 
 struct AuthContext {

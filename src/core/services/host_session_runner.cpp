@@ -176,8 +176,8 @@ void HostSessionRunner::sendSessionInfo()
     info.platform = m_options.platform;
     info.version = m_options.version;
     info.displays = m_displays;
-    info.supportsClipboard = m_supportsClipboard;
-    info.supportsFileTransfer = m_supportsFileTransfer;
+    info.supportsClipboard = !m_context.viewOnly && m_supportsClipboard;
+    info.supportsFileTransfer = !m_context.viewOnly && m_supportsFileTransfer;
     info.supportsAudio = m_supportsAudio;
     info.viewOnly = m_context.viewOnly;
     info.protocolVersion = 1;

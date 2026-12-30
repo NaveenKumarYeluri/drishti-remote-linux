@@ -221,7 +221,7 @@ void SessionHandshake::handleHostText(const QByteArray &utf8)
 
         const bool isUnattended = auth == QLatin1String(ControlTypes::kAuthPassword);
         m_context = AuthContext {controllerName, auth, m_transport ? m_transport->kind() : TransportKind::DirectTcp,
-                                 isUnattended, requestedViewOnly};
+                                 isUnattended, requestedViewOnly || m_options.forceViewOnly};
 
         SrpVerifier verifier;
         if (isUnattended) {

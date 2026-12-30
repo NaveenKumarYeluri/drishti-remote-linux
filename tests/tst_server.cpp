@@ -247,12 +247,9 @@ private slots:
         options.enableDirectListener = false;
         options.enableLanDiscovery = false;
         options.enableP2P = false;
+        options.forceViewOnly = true;
         options.screen = &screen;
         HostService host(options);
-        connect(&host, &HostService::consentRequested, &host, [](ConsentPrompt *prompt) {
-            QVERIFY(prompt->viewOnly());
-            QTimer::singleShot(0, prompt, &ConsentPrompt::allow);
-        });
         host.start();
         QTRY_VERIFY_WITH_TIMEOUT(relay.hub()->isHostOnline(options.deviceId), 4000);
 
@@ -266,7 +263,15 @@ private slots:
         connect(&controller, &ControllerService::videoFrameReceived, &controller, [&received](const VideoFramePacket &frame) {
             received = QImage::fromData(frame.data, "JPEG");
         });
-        controller.connectRelay(options.relayUrl, options.deviceId, host.securityCode(), QStringLiteral("code"), true);
+        // A controller requesting full access still gets a view-only session.
+        controller.connectRelay(options.relayUrl, options.deviceId, host.securityCode(), QStringLiteral("code"), false);
+        QTRY_COMPARE_WITH_TIMEOUT(consent.size(), 1, 4000);
+        QVERIFY(received.isNull());
+        QVERIFY(!controller.isConnected());
+        const auto prompts = host.pendingPrompts();
+        QCOMPARE(prompts.size(), 1);
+        QVERIFY(prompts.first()->viewOnly());
+        prompts.first()->allow();
         QTRY_VERIFY_WITH_TIMEOUT(!received.isNull() || !failure.isEmpty(), 4000);
         QVERIFY2(failure.isEmpty(), qPrintable(failure.value(0).value(1).toString()));
         QCOMPARE(consent.size(), 1);
@@ -274,7 +279,8 @@ private slots:
         QVERIFY(controller.isViewOnly());
         QCOMPARE(controller.sessionInfo().hostName, options.displayName);
         QVERIFY(!controller.sendMouseMove(0.5, 0.5));
-        controller.disconnectFromHost();
+        host.stop();
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.isConnected(), 4000);
         QTRY_COMPARE_WITH_TIMEOUT(relay.hub()->activeSessions(), 0, 4000);
     }
 

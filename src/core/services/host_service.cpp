@@ -1,5 +1,7 @@
 #include "core/services/host_service.h"
 
+#include <utility>
+
 #include "core/crypto/one_time_code.h"
 #include "core/net/lan_discovery.h"
 #include "core/protocol/guid.h"
@@ -89,8 +91,8 @@ HostStatus HostService::status() const
     if (!s.directListening && m_options.enableDirectListener && m_tcpServer) {
         s.directError = m_tcpServer->errorString();
     }
-    s.relayState = m_relay ? QStringLiteral("Connected") : (m_options.enableRelay ? QStringLiteral("Connecting")
-                                                                                    : QStringLiteral("Disabled"));
+    s.relayState = !m_running || !m_options.enableRelay ? QStringLiteral("Disabled")
+        : m_relayRegistered ? QStringLiteral("Connected") : QStringLiteral("Connecting");
     s.relayMessage = m_relay && m_relay->isConnected() ? QString() : QString();
     s.lanDiscoveryActive = m_announcer && m_announcer->isRunning();
     s.securityCode = OneTimeCode::format(m_securityCode);
@@ -181,6 +183,12 @@ void HostService::stop()
             p->deny();
         }
     }
+    const auto pending = std::exchange(m_pendingTransports, {});
+    for (const auto &transport : pending) {
+        if (transport && transport->isOpen()) {
+            transport->close(QStringLiteral("hosting_stopped"));
+        }
+    }
     const QStringList ids = m_runners.keys();
     for (const QString &id : ids) {
         if (HostSessionRunner *runner = m_runners.value(id)) {
@@ -210,6 +218,7 @@ void HostService::setupRelay()
 
 void HostService::teardownRelay()
 {
+    m_relayRegistered = false;
     if (m_relay) {
         m_relay->disconnect(this);
         m_relay->disconnectFromRelay(QStringLiteral("shutdown"));
@@ -262,7 +271,7 @@ void HostService::onDirectNewConnection()
 void HostService::handleIncomingTransport(Transport *transport, const QString &relayName)
 {
     Q_UNUSED(relayName);
-    if (!m_options.allowIncoming) {
+    if (!m_running || !m_options.allowIncoming) {
         transport->close(QStringLiteral("connections_disabled"));
         return;
     }
@@ -290,9 +299,17 @@ void HostService::handleIncomingTransport(Transport *transport, const QString &r
 void HostService::beginHandshake(Transport *transport, const QString &controllerHint)
 {
     Q_UNUSED(controllerHint);
+    if (!m_running || !transport->isOpen()) {
+        return;
+    }
+    m_pendingTransports.append(transport);
+    connect(transport, &QObject::destroyed, this, [this] {
+        m_pendingTransports.removeAll(nullptr);
+    });
     HostAuthOptions auth;
     auth.identity = Srp::kDefaultIdentity;
     auth.allowAttended = m_options.allowAttended;
+    auth.forceViewOnly = m_options.forceViewOnly;
     auth.allowUnattended = m_options.hasUnattendedVerifier && m_options.unattendedVerifier.isValid();
     auth.unattendedVerifier = m_options.unattendedVerifier;
     auth.oneTimeCodeProvider = [this]() { return m_securityCode; };
@@ -317,7 +334,9 @@ void HostService::beginHandshake(Transport *transport, const QString &controller
                     return;
                 }
                 self->m_handshakes.removeAll(handshake);
-                if (!result.success || !result.session) {
+                self->m_pendingTransports.removeAll(transportPtr);
+                if (!self->m_running || !result.success || !result.session || !transportPtr
+                    || !transportPtr->isOpen()) {
                     if (transportPtr && transportPtr->isOpen()) {
                         transportPtr->close(result.errorCode.isEmpty() ? QStringLiteral("handshake_failed")
                                                                        : result.errorCode);
@@ -397,6 +416,7 @@ void HostService::startRunner(const HostHandshakeResult &result, TransportKind k
 
 void HostService::onRelayRegistered()
 {
+    m_relayRegistered = true;
     m_relayRetryDelayMs = 2000;
     emit statusChanged();
 }
@@ -411,6 +431,7 @@ void HostService::onRelayRegistrationFailed(const QString &code, const QString &
 void HostService::onRelayConnectionClosed(const QString &reason)
 {
     Q_UNUSED(reason);
+    m_relayRegistered = false;
     if (!m_relay) {
         return;
     }
@@ -461,11 +482,6 @@ void HostService::handleApproval(const AuthContext &context, std::function<void(
                 m_prompts.removeAll(prompt);
                 prompt->deleteLater();
             });
-    connect(prompt, &ConsentPrompt::expired, this, [this, prompt]() {
-        emit consentResolved(prompt);
-        m_prompts.removeAll(prompt);
-        prompt->deleteLater();
-    });
     m_prompts.append(prompt);
     emit consentRequested(prompt);
 }

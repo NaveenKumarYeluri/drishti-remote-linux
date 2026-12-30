@@ -25,6 +25,7 @@ struct HostOptions {
     QString relayUrl = QStringLiteral("ws://127.0.0.1:47800");
     bool allowIncoming = true;
     bool allowAttended = true;
+    bool forceViewOnly = false;
     bool enableRelay = true;
     bool enableDirectListener = true;
     bool enableLanDiscovery = true;
