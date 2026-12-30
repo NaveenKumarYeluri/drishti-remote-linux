@@ -730,6 +730,18 @@ private slots:
         QString chatError;
         QVERIFY(!controller.sendChat(QString(), &chatError));
         QVERIFY(!chatError.isEmpty());
+        const QList<HostChatMessage> history = host.chatHistory(sessionId);
+        QCOMPARE(history.size(), 2);
+        QVERIFY(history.at(0).fromController);
+        QCOMPARE(history.at(0).text, QStringLiteral("Hello Meera"));
+        QVERIFY(!history.at(1).fromController);
+        QCOMPARE(history.at(1).text, QStringLiteral("Namaste Aarav"));
+        QTRY_COMPARE_WITH_TIMEOUT(host.status().sessions.first().unreadChatCount, 1, 1000);
+        QSignalSpy unreadSpy(&host, &HostService::sessionUnreadChanged);
+        host.markChatRead(sessionId);
+        QCOMPARE(host.status().sessions.first().unreadChatCount, 0);
+        QTRY_VERIFY_WITH_TIMEOUT(!unreadSpy.isEmpty(), 1000);
+        QCOMPARE(unreadSpy.last().at(1).toInt(), 0);
 
         // Clipboard host -> controller (poll interval ~700 ms) and controller -> host.
         QTRY_VERIFY_WITH_TIMEOUT(clippedSpy.count() > 0, 4000);
@@ -820,6 +832,8 @@ private slots:
         QVERIFY(!controller.isConnected());
 
         QSignalSpy connectedSpy(&controller, &ControllerService::connected);
+        QSignalSpy hostChatSpy(&host, &HostService::sessionChatMessage);
+        QSignalSpy controllerChatSpy(&controller, &ControllerService::chatMessageReceived);
         controller.connectDirect(QStringLiteral("127.0.0.1"), port, host.securityCode(),
                                  QStringLiteral("code"), true);
         QTRY_VERIFY_WITH_TIMEOUT(controller.isConnected(), 5000);
@@ -831,6 +845,17 @@ private slots:
         QVERIFY(!controller.sendText(QStringLiteral("blocked")));
         QCOMPARE(input.moves, 0);
         QCOMPARE(input.keys, 0);
+
+        // Chat remains available even though input is blocked.
+        QString chatError;
+        QVERIFY2(controller.sendChat(QStringLiteral("View-only hello"), &chatError), qPrintable(chatError));
+        QTRY_COMPARE_WITH_TIMEOUT(hostChatSpy.count(), 1, 2000);
+        QCOMPARE(hostChatSpy.at(0).at(1).toString(), QStringLiteral("View-only hello"));
+        QTRY_COMPARE_WITH_TIMEOUT(host.status().sessions.size(), 1, 1000);
+        const QString viewOnlySessionId = host.status().sessions.first().id;
+        QVERIFY(host.sendChat(viewOnlySessionId, QStringLiteral("Host reply")));
+        QTRY_COMPARE_WITH_TIMEOUT(controllerChatSpy.count(), 1, 2000);
+        QCOMPARE(controllerChatSpy.at(0).at(0).toString(), QStringLiteral("Host reply"));
 
         controller.disconnectFromHost();
         host.stop();

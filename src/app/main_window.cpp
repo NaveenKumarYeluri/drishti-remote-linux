@@ -3,6 +3,7 @@
 #include "core/net/endpoint_parser.h"
 #include "core/services/controller_service.h"
 #include "core/services/host_service.h"
+#include "host_chat_dialog.h"
 #include "platform/linux_session.h"
 #include "platform/x11_screen_capture.h"
 #include "styles/theme.h"
@@ -25,6 +26,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPalette>
 #include <QProgressBar>
 #include <QScrollArea>
 #include <QSignalBlocker>
@@ -512,7 +514,7 @@ QWidget *MainWindow::createSessionsPage()
     auto *layout = pageLayout(page);
 
     addRow(layout, headerRow(tr("Sessions"),
-                             tr("View and manage your current outgoing connection."),
+                             tr("View and manage outgoing connections and people viewing this PC."),
                              page));
 
     auto *emptyCard = card(page);
@@ -554,8 +556,20 @@ QWidget *MainWindow::createSessionsPage()
     m_sessionActive = activeCard;
     m_sessionActive->hide();
 
+    m_hostSessionsCard = card(page);
+    auto *hostSessionsLayout = cardLayout(m_hostSessionsCard, 20, 12);
+    hostSessionsLayout->addWidget(h2(tr("Active host sessions"), m_hostSessionsCard));
+    hostSessionsLayout->addWidget(caption(
+        tr("People currently viewing this PC. Chat is end-to-end encrypted and works in view-only sessions."),
+        m_hostSessionsCard));
+    m_hostSessionsList = new QVBoxLayout;
+    m_hostSessionsList->setSpacing(8);
+    hostSessionsLayout->addLayout(m_hostSessionsList);
+    m_hostSessionsCard->hide();
+
     addRow(layout, emptyCard);
     addRow(layout, activeCard);
+    addRow(layout, m_hostSessionsCard);
     return wrapPage(page, 1000);
 }
 
@@ -730,6 +744,8 @@ void MainWindow::setHosting(bool enabled)
         m_host = new HostService(options, this);
         connect(m_host, &HostService::statusChanged, this, &MainWindow::refreshHosting);
         connect(m_host, &HostService::consentRequested, this, &MainWindow::requestConsent);
+        connect(m_host, &HostService::sessionUnreadChanged, this,
+                [this](const QString &, int) { refreshHostSessions(); });
     } else {
         m_host->updateOptions(options);
     }
@@ -738,6 +754,7 @@ void MainWindow::setHosting(bool enabled)
 
 void MainWindow::refreshHosting()
 {
+    refreshHostSessions();
     const HostStatus status = m_host->status();
     m_securityCode->setText(status.running ? status.securityCode : QStringLiteral("----"));
     m_copyCode->setEnabled(status.running);
@@ -768,6 +785,89 @@ void MainWindow::refreshHosting()
     m_hostStatus->setText(details.join(QStringLiteral(". ")));
     m_sharingSummary->setText(status.sessions.isEmpty() ? tr("Accepting view-only requests")
                                                         : tr("Screen sharing active"));
+}
+
+void MainWindow::refreshHostSessions()
+{
+    if (!m_hostSessionsCard || !m_hostSessionsList) {
+        return;
+    }
+    while (QLayoutItem *item = m_hostSessionsList->takeAt(0)) {
+        if (QWidget *widget = item->widget()) {
+            delete widget;
+        }
+        delete item;
+    }
+    if (!m_host) {
+        m_hostSessionsCard->hide();
+        return;
+    }
+    const QList<ActiveHostSession> sessions = m_host->status().sessions;
+    if (sessions.isEmpty()) {
+        m_hostSessionsCard->hide();
+        return;
+    }
+    for (const ActiveHostSession &session : sessions) {
+        auto *row = new QFrame(m_hostSessionsCard);
+        row->setObjectName(QStringLiteral("subtle"));
+        auto *rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(12, 10, 12, 10);
+        rowLayout->setSpacing(12);
+        rowLayout->addWidget(iconTile(Icons::Name::Monitor, QStringLiteral("iconAccent"), row), 0,
+                             Qt::AlignVCenter);
+        auto *titles = new QVBoxLayout;
+        titles->setSpacing(1);
+        titles->addWidget(label(session.controllerName.isEmpty() ? tr("Remote controller")
+                                                                  : session.controllerName,
+                                "h3", row));
+        titles->addWidget(caption(session.subtitle(), row));
+        rowLayout->addLayout(titles, 1);
+        if (session.viewOnly) {
+            rowLayout->addWidget(chip(tr("VIEW ONLY"), QStringLiteral("chipAccent"), row), 0,
+                                 Qt::AlignVCenter);
+        }
+        auto *chatButton = button(session.unreadChatCount > 0
+                                      ? tr("Chat (%1)").arg(session.unreadChatCount)
+                                      : tr("Chat"),
+                                  "secondary", row);
+        chatButton->setIcon(Icons::pixmap(Icons::Name::Chat,
+                                          palette().color(QPalette::WindowText).name(), 13));
+        chatButton->setIconSize(QSize(14, 14));
+        chatButton->setToolTip(tr("Open encrypted chat with this remote session"));
+        connect(chatButton, &QPushButton::clicked, this,
+                [this, session]() { openHostChat(session); });
+        rowLayout->addWidget(chatButton, 0, Qt::AlignVCenter);
+        auto *endButton = button(tr("Disconnect"), "dangerOutline", row);
+        connect(endButton, &QPushButton::clicked, this, [this, id = session.id]() {
+            if (m_host) {
+                m_host->closeSession(id);
+            }
+        });
+        rowLayout->addWidget(endButton, 0, Qt::AlignVCenter);
+        m_hostSessionsList->addWidget(row);
+    }
+    m_hostSessionsCard->show();
+}
+
+void MainWindow::openHostChat(const ActiveHostSession &session)
+{
+    if (HostChatDialog *existing = m_hostChats.value(session.id, nullptr)) {
+        existing->show();
+        existing->raise();
+        existing->activateWindow();
+        return;
+    }
+    if (!m_host) {
+        return;
+    }
+    auto *dialog = new HostChatDialog(session.id, session.controllerName, m_host, this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    m_hostChats.insert(session.id, dialog);
+    connect(dialog, &QObject::destroyed, this,
+            [this, id = session.id]() { m_hostChats.remove(id); });
+    dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
 }
 
 void MainWindow::requestConsent(ConsentPrompt *prompt)

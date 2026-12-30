@@ -670,12 +670,7 @@ bool ControllerService::sendClipboardImage(const QByteArray &png)
 
 bool ControllerService::sendChat(const QString &raw, QString *error)
 {
-    if (m_info.viewOnly) {
-        if (error) {
-            *error = QStringLiteral("Chat is disabled in view-only sessions.");
-        }
-        return false;
-    }
+    // Chat stays available in view-only sessions because it does not control the remote PC.
     if (!m_session || m_session->isClosed()) {
         if (error) {
             *error = QStringLiteral("The session is closed.");

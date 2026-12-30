@@ -657,7 +657,7 @@ void HostSessionRunner::handleControl(const ControlMessage &msg)
         QString normalized;
         QString error;
         if (ChatRules::normalize(msg.chatText, normalized, error)) {
-            appendTranscript(normalized);
+            appendTranscript(normalized, true);
             m_unread++;
             emit chatMessageReceived(m_context.sessionId, normalized);
             emit unreadChatCountChanged(m_context.sessionId, m_unread);
@@ -1171,12 +1171,25 @@ void HostSessionRunner::close()
     onSessionClosed(QStringLiteral("disconnect"));
 }
 
-void HostSessionRunner::appendTranscript(const QString &text)
+void HostSessionRunner::appendTranscript(const QString &text, bool fromController)
 {
-    m_transcript.append(text);
+    HostChatMessage entry;
+    entry.text = text;
+    entry.fromController = fromController;
+    entry.timestampUtc = QDateTime::currentDateTimeUtc();
+    m_transcript.append(entry);
     while (m_transcript.size() > ChatRules::kMaxHistoryEntries) {
         m_transcript.removeFirst();
     }
+}
+
+void HostSessionRunner::markChatRead()
+{
+    if (m_unread == 0) {
+        return;
+    }
+    m_unread = 0;
+    emit unreadChatCountChanged(m_context.sessionId, 0);
 }
 
 bool HostSessionRunner::sendChat(const QString &raw, QString *error)
@@ -1204,7 +1217,7 @@ bool HostSessionRunner::sendChat(const QString &raw, QString *error)
         }
         return false;
     }
-    appendTranscript(message);
+    appendTranscript(message, false);
     return true;
 }
 

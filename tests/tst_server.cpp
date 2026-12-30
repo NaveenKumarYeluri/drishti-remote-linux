@@ -260,6 +260,8 @@ private slots:
         QImage received;
         QSignalSpy failure(&controller, &ControllerService::failed);
         QSignalSpy consent(&host, &HostService::consentRequested);
+        QSignalSpy hostChatSpy(&host, &HostService::sessionChatMessage);
+        QSignalSpy controllerChatSpy(&controller, &ControllerService::chatMessageReceived);
         connect(&controller, &ControllerService::videoFrameReceived, &controller, [&received](const VideoFramePacket &frame) {
             received = QImage::fromData(frame.data, "JPEG");
         });
@@ -279,6 +281,10 @@ private slots:
         QVERIFY(controller.isViewOnly());
         QCOMPARE(controller.sessionInfo().hostName, options.displayName);
         QVERIFY(!controller.sendMouseMove(0.5, 0.5));
+        QString chatError;
+        QVERIFY2(controller.sendChat(QStringLiteral("Hello over relay"), &chatError), qPrintable(chatError));
+        QTRY_COMPARE_WITH_TIMEOUT(hostChatSpy.count(), 1, 2000);
+        QCOMPARE(hostChatSpy.at(0).at(1).toString(), QStringLiteral("Hello over relay"));
         host.stop();
         QTRY_VERIFY_WITH_TIMEOUT(!controller.isConnected(), 4000);
         QTRY_COMPARE_WITH_TIMEOUT(relay.hub()->activeSessions(), 0, 4000);

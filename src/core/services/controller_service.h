@@ -69,7 +69,7 @@ public:
     bool sendClipboardText(const QString &text);
     bool sendClipboardImage(const QByteArray &png);
 
-    // Chat
+    // Chat (available in view-only sessions)
     bool sendChat(const QString &raw, QString *error = nullptr);
 
     // File transfer controller -> host

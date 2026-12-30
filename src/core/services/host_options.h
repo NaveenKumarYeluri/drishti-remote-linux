@@ -69,6 +69,13 @@ struct ActiveHostSession {
     bool canOfferFiles() const { return !viewOnly; }
 };
 
+/// One line of the host-side chat transcript. Messages are kept in memory for the session only.
+struct HostChatMessage {
+    QString text;
+    bool fromController = false;
+    QDateTime timestampUtc;
+};
+
 struct HostStatus {
     bool running = false;
     bool acceptingConnections = false;

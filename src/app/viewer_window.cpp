@@ -1,5 +1,6 @@
 #include "viewer_window.h"
 
+#include "chat_panel.h"
 #include "core/protocol/packets.h"
 #include "core/services/controller_service.h"
 #include "core/services/session_diagnostics.h"
@@ -13,6 +14,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDialog>
+#include <QEvent>
 #include <QHBoxLayout>
 #include <QImageReader>
 #include <QLabel>
@@ -170,6 +172,14 @@ ViewerWindow::ViewerWindow(const ControllerSessionInfo &info, ControllerService 
     }
     actionRow->addStretch();
 
+    m_chatButton = Ui::button(tr("Chat"), "secondary", toolbar);
+    m_chatButton->setCheckable(true);
+    m_chatButton->setIcon(Icons::pixmap(Icons::Name::Chat, qApp->palette().color(QPalette::WindowText).name(), 13));
+    m_chatButton->setIconSize(QSize(14, 14));
+    m_chatButton->setToolTip(tr("Open encrypted in-session chat (F9)"));
+    connect(m_chatButton, &QPushButton::clicked, this, &ViewerWindow::toggleChat);
+    actionRow->addWidget(m_chatButton, 0, Qt::AlignVCenter);
+
     auto *fullscreen = Ui::button(tr("Fullscreen"), "secondary", toolbar);
     fullscreen->setIcon(Icons::pixmap(Icons::Name::Monitor, qApp->palette().color(QPalette::WindowText).name(), 13));
     fullscreen->setToolTip(tr("Toggle fullscreen (F11)"));
@@ -182,12 +192,49 @@ ViewerWindow::ViewerWindow(const ControllerSessionInfo &info, ControllerService 
     layout->addWidget(toolbar);
 
     // Screen
-    m_screen = new QLabel(tr("Waiting for the host's screen..."), this);
+    auto *body = new QWidget(this);
+    body->setObjectName(QStringLiteral("viewerBody"));
+    auto *bodyLayout = new QHBoxLayout(body);
+    bodyLayout->setContentsMargins(0, 0, 0, 0);
+    bodyLayout->setSpacing(0);
+
+    m_screen = new QLabel(tr("Waiting for the host's screen..."), body);
     m_screen->setObjectName(QStringLiteral("viewerScreen"));
     m_screen->setAlignment(Qt::AlignCenter);
     m_screen->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
     m_screen->setMinimumSize(1, 1);
-    layout->addWidget(m_screen, 1);
+    bodyLayout->addWidget(m_screen, 1);
+
+    m_chatSide = new QWidget(body);
+    m_chatSide->setObjectName(QStringLiteral("chatSide"));
+    m_chatSide->setFixedWidth(310);
+    auto *sideLayout = new QVBoxLayout(m_chatSide);
+    sideLayout->setContentsMargins(0, 0, 0, 0);
+    sideLayout->setSpacing(0);
+    auto *chatHeader = new QWidget(m_chatSide);
+    chatHeader->setObjectName(QStringLiteral("chatHeader"));
+    auto *chatHeaderLayout = new QHBoxLayout(chatHeader);
+    chatHeaderLayout->setContentsMargins(12, 10, 8, 10);
+    chatHeaderLayout->setSpacing(8);
+    chatHeaderLayout->addWidget(Ui::label(tr("Chat with %1").arg(m_hostName), "h3", chatHeader), 1);
+    auto *closeChat = Ui::button(tr("Close"), "ghost", chatHeader);
+    connect(closeChat, &QPushButton::clicked, this, [this] {
+        if (m_chatOpen) {
+            toggleChat();
+        }
+    });
+    chatHeaderLayout->addWidget(closeChat);
+    sideLayout->addWidget(chatHeader);
+    m_chat = new ChatPanel(m_chatSide);
+    sideLayout->addWidget(m_chat, 1);
+    auto *chatFooter = Ui::caption(tr("Press Enter to send. Encrypted end to end."), m_chatSide);
+    chatFooter->setContentsMargins(12, 4, 12, 10);
+    chatFooter->setWordWrap(true);
+    sideLayout->addWidget(chatFooter);
+    m_chatSide->hide();
+    bodyLayout->addWidget(m_chatSide, 0);
+    layout->addWidget(body, 1);
+    connect(m_chat, &ChatPanel::sendRequested, this, &ViewerWindow::sendChatMessage);
 
     const auto toggleFullscreen = [this] {
         if (isFullScreen()) {
@@ -195,10 +242,13 @@ ViewerWindow::ViewerWindow(const ControllerSessionInfo &info, ControllerService 
         } else {
             showFullScreen();
         }
+        updateChatVisibility();
     };
     auto *shortcut = new QShortcut(QKeySequence(Qt::Key_F11), this);
     connect(shortcut, &QShortcut::activated, this, toggleFullscreen);
     connect(fullscreen, &QPushButton::clicked, this, toggleFullscreen);
+    auto *chatShortcut = new QShortcut(QKeySequence(Qt::Key_F9), this);
+    connect(chatShortcut, &QShortcut::activated, this, &ViewerWindow::toggleChat);
     connect(disconnect, &QPushButton::clicked, this, &QDialog::reject);
 
     if (m_controller) {
@@ -210,6 +260,15 @@ ViewerWindow::ViewerWindow(const ControllerSessionInfo &info, ControllerService 
             const qint64 elapsed = QDateTime::currentMSecsSinceEpoch() - m_pingSentMs;
             m_pingMs = qBound(1, static_cast<int>(elapsed), 9999);
             m_pendingPingId = -1;
+        });
+        connect(m_controller, &ControllerService::chatMessageReceived, this, [this](const QString &text) {
+            m_chat->addMessage(m_hostName, text, false);
+            if (m_chatSide->isVisible()) {
+                m_chatUnread = 0;
+            } else {
+                ++m_chatUnread;
+            }
+            updateChatButton();
         });
     }
 
@@ -269,6 +328,14 @@ void ViewerWindow::resizeEvent(QResizeEvent *event)
 {
     QDialog::resizeEvent(event);
     refreshImage();
+}
+
+void ViewerWindow::changeEvent(QEvent *event)
+{
+    QDialog::changeEvent(event);
+    if (event->type() == QEvent::WindowStateChange) {
+        updateChatVisibility();
+    }
 }
 
 void ViewerWindow::refreshImage()
@@ -365,6 +432,56 @@ void ViewerWindow::copyDiagnostics()
     QGuiApplication::clipboard()->setText(diagnosticsText());
     QToolTip::showText(m_stats->mapToGlobal(QPoint(0, m_stats->height() + 4)),
                        tr("Diagnostics copied to clipboard."), m_stats, QRect(), 2500);
+}
+
+void ViewerWindow::toggleChat()
+{
+    m_chatOpen = !m_chatOpen;
+    if (m_chatOpen) {
+        m_chatUnread = 0;
+    }
+    updateChatVisibility();
+    if (m_chatOpen && m_chatSide->isVisible()) {
+        m_chat->focusInput();
+    }
+}
+
+void ViewerWindow::updateChatVisibility()
+{
+    if (!m_chatSide || !m_chatButton) {
+        return;
+    }
+    const bool visible = m_chatOpen && !isFullScreen();
+    m_chatSide->setVisible(visible);
+    if (visible) {
+        m_chatUnread = 0;
+    }
+    m_chatButton->setChecked(m_chatOpen);
+    updateChatButton();
+}
+
+void ViewerWindow::updateChatButton()
+{
+    if (!m_chatButton) {
+        return;
+    }
+    m_chatButton->setText(m_chatUnread > 0 ? tr("Chat (%1)").arg(m_chatUnread) : tr("Chat"));
+}
+
+void ViewerWindow::sendChatMessage(const QString &text)
+{
+    if (!m_controller || !m_controller->isConnected()) {
+        m_chat->setStatus(tr("The session is disconnected."));
+        return;
+    }
+    QString error;
+    if (!m_controller->sendChat(text, &error)) {
+        m_chat->setStatus(error.isEmpty() ? tr("Message not sent.") : error);
+        return;
+    }
+    m_chat->setStatus(QString());
+    m_chat->addMessage(tr("You"), text, true);
+    m_chat->clearInput();
 }
 
 } // namespace drishti

@@ -8,6 +8,10 @@ add_executable(DrishtiRemote
     main_window.cpp
     viewer_window.h
     viewer_window.cpp
+    chat_panel.h
+    chat_panel.cpp
+    host_chat_dialog.h
+    host_chat_dialog.cpp
     styles/chip.h
     styles/chip.cpp
     styles/icons.h

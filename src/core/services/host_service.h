@@ -40,6 +40,8 @@ public:
     HostSessionRunner *sessionRunner(const QString &sessionId) const;
 
     bool sendChat(const QString &sessionId, const QString &raw, QString *error = nullptr);
+    QList<HostChatMessage> chatHistory(const QString &sessionId) const;
+    void markChatRead(const QString &sessionId);
     bool sendFile(const QString &sessionId, const QString &filePath, QString *error = nullptr);
     void closeSession(const QString &sessionId);
 

@@ -257,7 +257,7 @@ QPushButton:disabled {
     border-color: @borderStrong@;
 }
 
-QPushButton#primary {
+QPushButton#primary, QPushButton#chatSend {
     background-color: @accent@;
     border: none;
     border-radius: 9px;
@@ -271,15 +271,15 @@ QPushButton:focus, QAbstractButton#navButton:focus, QAbstractButton#modeButton:f
     border: 1px solid @accent@;
 }
 
-QPushButton#primary:hover {
+QPushButton#primary:hover, QPushButton#chatSend:hover {
     background-color: @accentHover@;
 }
 
-QPushButton#primary:pressed {
+QPushButton#primary:pressed, QPushButton#chatSend:pressed {
     background-color: @accentPressed@;
 }
 
-QPushButton#primary:disabled {
+QPushButton#primary:disabled, QPushButton#chatSend:disabled {
     background-color: @surfaceAlt@;
     color: @textMuted@;
 }
@@ -415,6 +415,63 @@ QLabel#statsChip, QPushButton#statsChip {
 
 QPushButton#statsChip:hover {
     background-color: @surfaceAltHover@;
+}
+
+/* ---------- Chat ---------- */
+QDialog#hostChat {
+    background-color: @appBackground@;
+}
+
+QWidget#viewerBody {
+    background-color: #05070B;
+}
+
+QWidget#chatSide {
+    background-color: @surface@;
+    border-left: 1px solid @cardBorder@;
+}
+
+QWidget#chatHeader {
+    background-color: @surface@;
+    border-bottom: 1px solid @cardBorder@;
+}
+
+QWidget#chatComposer {
+    background-color: @surface@;
+    border-top: 1px solid @cardBorder@;
+}
+
+QFrame#chatBubble {
+    background-color: @surfaceAlt@;
+    border: 1px solid @cardBorder@;
+    border-radius: 10px;
+}
+
+QFrame#chatBubbleMine {
+    background-color: @accentSoft@;
+    border: 1px solid @accent@;
+    border-radius: 10px;
+}
+
+QLabel#chatAuthor {
+    font-size: 11px;
+    font-weight: 600;
+    color: @textSecondary@;
+}
+
+QLabel#chatText {
+    font-size: 13px;
+    color: @textPrimary@;
+}
+
+QLabel#chatEmpty {
+    font-size: 12px;
+    color: @textMuted@;
+}
+
+QLabel#chatStatus {
+    font-size: 12px;
+    color: @dangerText@;
 }
 
 QToolTip {

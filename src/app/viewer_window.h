@@ -7,14 +7,17 @@
 #include <QString>
 
 class QComboBox;
+class QEvent;
 class QLabel;
 class QPushButton;
+class QWidget;
 
 namespace drishti {
 
 class ControllerService;
 struct ControllerSessionInfo;
 struct VideoFramePacket;
+class ChatPanel;
 
 /// Remote screen viewer, laid out like the Windows edition: a toolbar with the host identity,
 /// display and stream-quality selectors, copyable diagnostics, fullscreen and disconnect, with
@@ -32,6 +35,7 @@ public:
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
+    void changeEvent(QEvent *event) override;
 
 private:
     void decodeNextFrame();
@@ -41,6 +45,10 @@ private:
     void selectDisplay(int comboIndex);
     void applyStreamPreset(int comboIndex);
     void copyDiagnostics();
+    void toggleChat();
+    void updateChatVisibility();
+    void updateChatButton();
+    void sendChatMessage(const QString &text);
 
     QPointer<ControllerService> m_controller;
     QString m_hostName;
@@ -51,6 +59,11 @@ private:
     QComboBox *m_displays = nullptr;
     QComboBox *m_presets = nullptr;
     QPushButton *m_stats = nullptr;
+    QPushButton *m_chatButton = nullptr;
+    QWidget *m_chatSide = nullptr;
+    ChatPanel *m_chat = nullptr;
+    bool m_chatOpen = false;
+    int m_chatUnread = 0;
     QLabel *m_screen = nullptr;
     QImage m_image;
     QFutureWatcher<QImage> m_decoder;

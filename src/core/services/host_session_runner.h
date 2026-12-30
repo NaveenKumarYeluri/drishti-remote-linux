@@ -48,6 +48,8 @@ public:
     const HostSessionContext &context() const { return m_context; }
     int unreadChatCount() const { return m_unread; }
     bool isViewOnly() const { return m_context.viewOnly; }
+    QList<HostChatMessage> chatHistory() const { return m_transcript; }
+    void markChatRead();
 
 signals:
     void closed(const QString &sessionId, const QString &reason);
@@ -132,7 +134,7 @@ private:
     bool computeFileSha256(const QString &path, QString &hex) const;
     QStringList validClipboardFiles(const QStringList &files) const;
     void pruneOldPartials();
-    void appendTranscript(const QString &text);
+    void appendTranscript(const QString &text, bool fromController);
 
     HostSessionContext m_context;
     std::shared_ptr<SecureSession> m_session;
@@ -172,7 +174,7 @@ private:
 
     QQueue<QByteArray> m_audioQueue;
     int m_unread = 0;
-    QStringList m_transcript;
+    QList<HostChatMessage> m_transcript;
 };
 
 } // namespace drishti

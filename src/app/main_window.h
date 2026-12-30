@@ -16,14 +16,17 @@ class QLabel;
 class QLineEdit;
 class QProgressBar;
 class QStackedWidget;
+class QVBoxLayout;
 
 namespace drishti {
 
 class ControllerService;
 class ConsentPrompt;
+class HostChatDialog;
 class HostService;
 class ViewerWindow;
 class X11ScreenCapture;
+struct ActiveHostSession;
 
 /// Desktop shell mirroring the Windows edition's MainWindow: brand sidebar with navigation,
 /// a "THIS PC" summary card, an active-session banner, and the stacked pages.
@@ -58,6 +61,8 @@ private:
     void finishConnection(const QString &message);
     void setHosting(bool enabled);
     void refreshHosting();
+    void refreshHostSessions();
+    void openHostChat(const ActiveHostSession &session);
     void requestConsent(ConsentPrompt *prompt);
 
     SettingsStore m_store;
@@ -98,6 +103,9 @@ private:
     QFrame *m_sessionEmpty = nullptr;
     QLabel *m_sessionStatus = nullptr;
     QWidget *m_sessionActive = nullptr;
+    QFrame *m_hostSessionsCard = nullptr;
+    QVBoxLayout *m_hostSessionsList = nullptr;
+    QHash<QString, QPointer<HostChatDialog>> m_hostChats;
 
     // Settings
     QLineEdit *m_displayName = nullptr;

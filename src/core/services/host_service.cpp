@@ -503,6 +503,19 @@ bool HostService::sendChat(const QString &sessionId, const QString &raw, QString
     return runner->sendChat(raw, error);
 }
 
+QList<HostChatMessage> HostService::chatHistory(const QString &sessionId) const
+{
+    HostSessionRunner *runner = m_runners.value(sessionId, nullptr);
+    return runner ? runner->chatHistory() : QList<HostChatMessage>{};
+}
+
+void HostService::markChatRead(const QString &sessionId)
+{
+    if (HostSessionRunner *runner = m_runners.value(sessionId, nullptr)) {
+        runner->markChatRead();
+    }
+}
+
 bool HostService::sendFile(const QString &sessionId, const QString &filePath, QString *error)
 {
     HostSessionRunner *runner = m_runners.value(sessionId, nullptr);

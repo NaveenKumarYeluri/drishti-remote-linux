@@ -8,7 +8,7 @@ Last updated: 2026-12-30
 
 **Drishti Remote — Linux edition** (दृष्टि = "vision/sight") is the Linux port of the open-source remote desktop application Drishti Remote.
 
-- **Now:** Qt Widgets view-only controller and opt-in attended X11 hosting over direct TCP or shared relay, plus the self-hosted relay. Interactive cross-edition verification is pending.
+- **Now:** Qt Widgets view-only controller, encrypted in-session chat, and opt-in attended X11 hosting over direct TCP or shared relay, plus the self-hosted relay. Interactive cross-edition verification is pending.
 - **Interoperability (hard requirement):** wire-compatible with the Windows edition (`https://github.com/NaveenKumarYeluri/drishti-remote`, .NET 11 + Avalonia) — same protocol v1, same 9-digit device IDs, same relay server, Linux ⇄ Windows sessions in both directions.
 - **Derivation:** the protocol design, relay behavior, feature set, tests structure, branding, and docs are adapted from the upstream Windows edition (AGPL-3.0-or-later). All C++ code in this repo is a from-scratch implementation of the same wire protocol; the Linux platform layer, packaging, scripts, and CI are new. See [NOTICE.md](NOTICE.md).
 - **License:** GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later).
@@ -91,7 +91,7 @@ src/
     landing page, favicon, pause mode, loopback control endpoint, RelayUdpReflector
   app/                                  Executable `DrishtiRemote` (Qt Widgets):
     main.cpp, MainWindow                Sidebar shell + pages (Home, Connect, Sessions, Settings, About)
-    ConsentDialog, ViewerWindow, HostChatWindow, RecordingWindow
+    ConsentDialog, ViewerWindow, HostChatDialog, ChatPanel, RecordingWindow
     viewmodels/                         Headless-testable QObject view models + commands
     services/                           AppLog (rotating), VirtualKeys (Avalonia-equivalent VK map),
                                         Updater, LocalRelayManager, SessionRecorder/Player, Diagnostics
@@ -112,7 +112,7 @@ The architecture mirrors the upstream Windows edition ([docs/ARCHITECTURE.md](do
 - Transports: direct TCP (1-byte kind + 4-byte big-endian length + payload, port 47821), relay WebSockets (`/ws/host`, `/ws/control`, port 47800), reliable UDP (`DRU1`) for direct P2P with relay fallback before the SRP handshake.
 - Handshake: SRP-6a (RFC 3526 group 14, SHA-256, identity `drishti`), then AES-256-GCM with directional HKDF keys and counter nonces. Plaintext packets: `[kind:1][payload]` — 1 video, 2 control JSON, 3 clipboard text, 4 file chunk, 5 clipboard image, 6 audio.
 - Host service: direct listener, LAN discovery (UDP 47825), relay loop with backoff, 5-minute OTP rotation, consent prompts (60 s, Deny default), per-session runners with view-only enforcement, clipboard polling (~700 ms), audio forwarding, host→controller file transfer.
-- Controller service: connect (direct/relay), handshake, viewer events, input/clipboard/file/chat helpers, view-only local enforcement, host-file offers with Receive/Decline (60 s timeout).
+- Controller service: connect (direct/relay), handshake, viewer events, input/clipboard/file/chat helpers (chat stays available in view-only), view-only local enforcement, host-file offers with Receive/Decline (60 s timeout).
 
 ### C++/Qt implementation model (differs from upstream's async/await)
 
@@ -205,7 +205,8 @@ ctest --test-dir build --output-on-failure
 - [x] Direct and relay view-only controller, live JPEG viewer, fullscreen and disconnect
 - [x] Opt-in host sharing controls, rotating code, route status and timed host consent dialog
 - [x] Viewer display selection, streaming presets, ping quality and copyable diagnostics
-- [ ] Chat, file transfer, clipboard, audio and recording UI
+- [x] Encrypted in-session chat in the viewer side panel and host chat window
+- [ ] File transfer, clipboard, audio and recording UI
 - [ ] Address book, history, diagnostics, local relay controls, autostart and updater UI
 
 ### Phase 5 — Packaging, CI, docs, release
