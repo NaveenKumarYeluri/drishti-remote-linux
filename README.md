@@ -2,9 +2,9 @@
 
 # Drishti Remote — Linux edition
 
-**दृष्टि** (Drishti) means *vision*. Drishti Remote for Linux is an open-source C++20 and Qt 6 project with a **view-only desktop controller** and a **self-hosted relay**.
+**दृष्टि** (Drishti) means *vision*. Drishti Remote for Linux is an open-source C++20 and Qt 6 project with a **view-only desktop controller**, **attended X11 hosting**, and a **self-hosted relay**.
 
-The controller uses protocol v1 from the [Windows edition](https://github.com/NaveenKumarYeluri/drishti-remote). The Linux build and relay are tested in CI; interactive Linux–Windows testing is still pending. See the [roadmap](docs/ROADMAP.md) for the status of Linux hosting and the remaining viewer features.
+The controller uses protocol v1 from the [Windows edition](https://github.com/NaveenKumarYeluri/drishti-remote). The Linux build and relay are tested in CI; interactive Linux–Windows testing is still pending. See the [roadmap](docs/ROADMAP.md) for remaining hosting and viewer features.
 
 ## Try the Linux controller
 
@@ -22,7 +22,11 @@ scripts/build.sh run-app
 
 The Linux interface follows the Windows edition’s layout. Select Dark, Light, or System under **Settings**.
 
-The app requests view-only access for every session. Input, clipboard, file transfer, chat, and audio controls are not exposed in this preview. A Linux desktop can run the controller on X11 or Wayland; desktop hosting is still in development.
+The app requests view-only access for every session. Input, clipboard, file transfer, chat, and audio controls are not exposed in this preview. A Linux desktop can run the controller on X11 or Wayland.
+
+## Share your screen on X11
+
+On an X11 desktop, open **This PC** and turn on **Accept connections**. Give the viewer the direct address or, if the relay is online, the device ID. Share the current security code with them and approve their request when prompted. Every incoming session is view-only. Turn sharing off to disconnect viewers and stop accepting requests. Hosting on Wayland is still planned.
 
 ## Run the relay
 

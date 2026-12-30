@@ -2,11 +2,15 @@
 
 #include "core/net/endpoint_parser.h"
 #include "core/services/controller_service.h"
+#include "core/services/host_service.h"
+#include "platform/linux_session.h"
+#include "platform/x11_screen_capture.h"
 #include "styles/theme.h"
 #include "styles/ui_helpers.h"
 #include "viewer_window.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
 #include <QCoreApplication>
@@ -20,9 +24,12 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QProgressBar>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QStackedWidget>
+#include <QTimer>
 #include <QVBoxLayout>
 
 namespace drishti {
@@ -113,6 +120,9 @@ MainWindow::MainWindow(QWidget *parent)
 
 MainWindow::~MainWindow()
 {
+    if (m_host) {
+        m_host->stop();
+    }
     if (m_controller) {
         m_controller->disconnect(this);
         m_controller->disconnectFromHost();
@@ -182,7 +192,8 @@ QWidget *MainWindow::createSidebar()
     thisPcLayout->setSpacing(5);
     thisPcLayout->addWidget(label(QStringLiteral("THIS PC"), "label", thisPc));
     thisPcLayout->addWidget(label(m_settings.deviceId, "codeSmall", thisPc));
-    thisPcLayout->addWidget(label(tr("Hosting unavailable"), "caption", thisPc));
+    m_sharingSummary = caption(tr("Screen sharing off"), thisPc);
+    thisPcLayout->addWidget(m_sharingSummary);
     auto *thisPcWrap = new QWidget(sidebar);
     auto *thisPcWrapLayout = new QVBoxLayout(thisPcWrap);
     thisPcWrapLayout->setContentsMargins(14, 10, 14, 16);
@@ -278,10 +289,18 @@ QWidget *MainWindow::createHomePage()
     header->layout()->addWidget(connectShortcut);
     addRow(layout, header);
 
-    auto *notice = infoBox(
-        tr("Hosting from this Linux app is not available yet. You can still connect to other computers from the Connect page."),
-        page);
-    addRow(layout, notice);
+    auto *sharing = subtle(page);
+    auto *sharingLayout = cardLayout(sharing, 14, 8);
+    m_acceptConnections = new QCheckBox(tr("Accept connections"), sharing);
+    m_hostStatus = caption(tr("Screen sharing is off. Turn it on to allow view-only requests."), sharing);
+    if (!LinuxSession::isX11()) {
+        m_acceptConnections->setEnabled(false);
+        m_hostStatus->setText(tr("Hosting requires an X11 desktop. You can still connect to other computers."));
+    }
+    connect(m_acceptConnections, &QCheckBox::toggled, this, &MainWindow::setHosting);
+    sharingLayout->addWidget(m_acceptConnections);
+    sharingLayout->addWidget(m_hostStatus);
+    addRow(layout, sharing);
 
     // Device ID + security code
     auto *cards = new QWidget(page);
@@ -311,12 +330,6 @@ QWidget *MainWindow::createHomePage()
     idButtons->addWidget(copyId);
     idButtons->addStretch();
     idLayout->addLayout(idButtons);
-    auto *idChips = new QHBoxLayout;
-    idChips->setSpacing(8);
-    idChips->addWidget(chip(tr("Relay off"), "chipWarn"));
-    idChips->addWidget(chip(tr("Direct off"), "chipWarn"));
-    idChips->addStretch();
-    idLayout->addLayout(idChips);
     idLayout->addStretch();
     cardsLayout->addWidget(idCard, 1);
 
@@ -326,10 +339,17 @@ QWidget *MainWindow::createHomePage()
     auto *codeBoxFrame = codeBox(codeCard);
     auto *codeBoxLayout = new QVBoxLayout(codeBoxFrame);
     codeBoxLayout->setContentsMargins(16, 14, 16, 14);
-    auto *code = label(QStringLiteral("— — — —"), "code", codeBoxFrame);
-    codeBoxLayout->addWidget(code);
+    m_securityCode = label(QStringLiteral("----"), "code", codeBoxFrame);
+    codeBoxLayout->addWidget(m_securityCode);
     codeLayout->addWidget(codeBoxFrame);
-    codeLayout->addWidget(caption(tr("A security code will appear here when Linux hosting is available."), codeCard));
+    codeLayout->addWidget(caption(tr("The code rotates every five minutes. You must approve each request."), codeCard));
+    m_copyCode = button(tr("Copy code"), "secondary", codeCard, Icons::Name::Copy);
+    m_copyCode->setEnabled(false);
+    connect(m_copyCode, &QPushButton::clicked, this, [this] {
+        QGuiApplication::clipboard()->setText(m_securityCode->text());
+        statusBar()->showMessage(tr("Security code copied."), 3000);
+    });
+    codeLayout->addWidget(m_copyCode, 0, Qt::AlignLeft);
     codeLayout->addStretch();
     cardsLayout->addWidget(codeCard, 1);
     addRow(layout, cards);
@@ -581,7 +601,7 @@ QWidget *MainWindow::createSettingsPage()
     networkLayout->addWidget(field(networkCard, tr("RELAY URL"), m_relayUrl,
                                    tr("Address of your self-hosted Drishti relay (ws:// or wss://).")));
     networkLayout->addWidget(caption(
-        tr("Hosting options for this Linux app are not available yet. The relay URL is used when you connect by device ID."),
+        tr("The relay URL applies to outgoing connections immediately and to hosting the next time you turn sharing on."),
         networkCard));
     addRow(layout, networkCard);
 
@@ -673,6 +693,132 @@ QWidget *MainWindow::createAboutPage()
 }
 
 // ---------------------------------------------------------------- Behavior
+
+void MainWindow::setHosting(bool enabled)
+{
+    if (!enabled) {
+        if (m_host) {
+            m_host->stop();
+        }
+        return;
+    }
+
+    if (!m_screen) {
+        m_screen = new X11ScreenCapture(this);
+    }
+    if (!LinuxSession::isX11() || m_screen->displays().isEmpty()) {
+        const QSignalBlocker blocker(m_acceptConnections);
+        m_acceptConnections->setChecked(false);
+        m_hostStatus->setText(tr("Could not open an X11 display for sharing."));
+        return;
+    }
+
+    HostOptions options;
+    options.deviceId = m_settings.deviceId;
+    options.displayName = m_settings.effectiveDisplayName();
+    options.relayUrl = m_settings.relayUrl;
+    options.enableRelay = m_settings.enableRelay;
+    options.enableDirectListener = m_settings.enableDirectListener;
+    options.directPort = m_settings.directPort;
+    options.enableLanDiscovery = false;
+    options.enableP2P = false;
+    options.forceViewOnly = true;
+    options.version = QCoreApplication::applicationVersion();
+    options.defaultMaxFps = 10;
+    options.screen = m_screen;
+    if (!m_host) {
+        m_host = new HostService(options, this);
+        connect(m_host, &HostService::statusChanged, this, &MainWindow::refreshHosting);
+        connect(m_host, &HostService::consentRequested, this, &MainWindow::requestConsent);
+    } else {
+        m_host->updateOptions(options);
+    }
+    m_host->start();
+}
+
+void MainWindow::refreshHosting()
+{
+    const HostStatus status = m_host->status();
+    m_securityCode->setText(status.running ? status.securityCode : QStringLiteral("----"));
+    m_copyCode->setEnabled(status.running);
+    if (!status.running) {
+        m_hostStatus->setText(tr("Screen sharing is off. Turn it on to allow view-only requests."));
+        m_sharingSummary->setText(tr("Screen sharing off"));
+        return;
+    }
+
+    QStringList details;
+    if (status.directListening) {
+        const auto endpoints = EndpointParser::formatDirectEndpoints(EndpointParser::localIPv4Addresses(),
+                                                                    status.directPort);
+        details.append(endpoints.isEmpty() ? tr("Direct port: %1").arg(status.directPort)
+                                          : tr("Direct: %1").arg(endpoints.join(QStringLiteral(", "))));
+    } else if (!status.directError.isEmpty()) {
+        details.append(tr("Direct listener unavailable: %1").arg(status.directError));
+    }
+    if (status.relayState == QLatin1String("Connected")) {
+        details.append(tr("Relay online"));
+    } else if (status.relayState == QLatin1String("Connecting")) {
+        details.append(tr("Waiting for relay registration"));
+    }
+    if (details.isEmpty()) {
+        details.append(tr("No connection route available"));
+    }
+    details.append(tr("%n active viewer(s)", nullptr, status.sessions.size()));
+    m_hostStatus->setText(details.join(QStringLiteral(". ")));
+    m_sharingSummary->setText(status.sessions.isEmpty() ? tr("Accepting view-only requests")
+                                                        : tr("Screen sharing active"));
+}
+
+void MainWindow::requestConsent(ConsentPrompt *prompt)
+{
+    auto *dialog = new QMessageBox(QMessageBox::Question, tr("Incoming connection"), QString(),
+                                   QMessageBox::Yes | QMessageBox::No, this);
+    dialog->setTextFormat(Qt::PlainText);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setText(tr("%1 wants to view your screen.").arg(prompt->controllerName()));
+    dialog->button(QMessageBox::Yes)->setText(tr("Allow"));
+    dialog->button(QMessageBox::No)->setText(tr("Deny"));
+    dialog->setDefaultButton(QMessageBox::No);
+    dialog->setEscapeButton(QMessageBox::No);
+
+    const QPointer<ConsentPrompt> pending(prompt);
+    connect(dialog, &QDialog::finished, this, [pending](int result) {
+        if (pending && !pending->isCompleted()) {
+            if (result == QMessageBox::Yes && QDateTime::currentDateTimeUtc() < pending->expiresAtUtc()) {
+                pending->allow();
+            } else {
+                pending->deny();
+            }
+        }
+    });
+    connect(prompt, &ConsentPrompt::decided, dialog, [dialog] {
+        if (dialog->isVisible()) {
+            dialog->reject();
+        }
+    });
+    connect(prompt, &QObject::destroyed, dialog, &QDialog::reject);
+    auto *timer = new QTimer(dialog);
+    const auto refresh = [dialog, pending] {
+        if (!pending || pending->isCompleted()) {
+            dialog->reject();
+            return;
+        }
+        const auto ms = QDateTime::currentDateTimeUtc().msecsTo(pending->expiresAtUtc());
+        if (ms <= 0) {
+            pending->expire();
+            return;
+        }
+        dialog->setInformativeText(tr("View only. The request expires in %n second(s).", nullptr, (ms + 999) / 1000));
+    };
+    connect(timer, &QTimer::timeout, dialog, refresh);
+    refresh();
+    timer->start(1000);
+    if (isMinimized()) {
+        showNormal();
+    }
+    dialog->open();
+}
 
 void MainWindow::refreshSettingsPage()
 {

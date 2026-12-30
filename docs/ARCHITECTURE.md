@@ -1,6 +1,6 @@
 # Architecture
 
-Drishti Remote — Linux edition is split into a reusable C++20 protocol core, Linux platform backends, a relay server, and a Qt Widgets app. The current app is a view-only controller; the host service is implemented in the core but is not wired into the app. The project targets the Windows edition's protocol v1. Sections below also describe the planned full desktop app; see [ROADMAP.md](ROADMAP.md) for implementation status.
+Drishti Remote — Linux edition is split into a reusable C++20 protocol core, Linux platform backends, a relay server, and a Qt Widgets app. The current app provides a view-only controller and attended view-only hosting on X11. The project targets the Windows edition's protocol v1. Sections below also describe the planned full desktop app; see [ROADMAP.md](ROADMAP.md) for implementation status.
 
 ## Targets
 
@@ -129,6 +129,7 @@ Host status (`HostStatus`) exposes relay state/message, direct listener state/er
 
 - `MainWindow` ports the Windows edition's Avalonia layout into Qt Widgets: a branded sidebar, a session banner, and scrollable This PC, Connect, Sessions, Settings, and About pages. The QSS resource resolves the Windows theme's light and dark brush colors at runtime.
 - Connect uses `ControllerService` for direct and relay connections with view-only access. The current session can be ended from the banner, Sessions page, or viewer. Settings persists device names, the relay URL, and the theme choice through `SettingsStore`.
+- **This PC** starts `HostService` only after sharing is enabled and X11 is available. It uses `X11ScreenCapture`, requires attended approval, and forces view-only at the handshake. Host capture and JPEG encoding currently run on the GUI thread.
 - `ViewerWindow` decodes JPEG off the GUI thread. It shows fullscreen and disconnect controls, the frame resolution, and the local decode rate.
 
 ## System audio

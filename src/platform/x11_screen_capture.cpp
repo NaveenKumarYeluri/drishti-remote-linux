@@ -1,9 +1,13 @@
 #include "x11_screen_capture.h"
 
 #include <QBuffer>
+#include <QHash>
 #include <QImage>
 #include <QPainter>
-#include <QCryptographicHash>
+#include <QSysInfo>
+
+#include <bit>
+#include <utility>
 
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
@@ -11,6 +15,39 @@
 #include <X11/extensions/Xfixes.h>
 
 namespace drishti {
+namespace {
+
+DisplayInfo rootDisplay(Display *display)
+{
+    XWindowAttributes attributes{};
+    XGetWindowAttributes(display, DefaultRootWindow(display), &attributes);
+    return {0, QStringLiteral("Primary Display"), 0, 0, attributes.width, attributes.height, true};
+}
+
+XImage *readRootImage(Display *connection, const DisplayInfo &area)
+{
+    // Keep the root size stable across the bounds check and XGetImage request.
+    XGrabServer(connection);
+    const DisplayInfo root = rootDisplay(connection);
+    XImage *image = nullptr;
+    if (area.x >= 0 && area.y >= 0 && area.width > 0 && area.height > 0
+        && qint64(area.x) + area.width <= root.width && qint64(area.y) + area.height <= root.height
+        && qint64(area.width) * area.height <= 40'000'000) {
+        image = XGetImage(connection, DefaultRootWindow(connection), area.x, area.y, area.width,
+                          area.height, AllPlanes, ZPixmap);
+    }
+    XUngrabServer(connection);
+    XFlush(connection);
+    return image;
+}
+
+int channel(unsigned long pixel, unsigned long mask)
+{
+    const int shift = std::countr_zero(mask);
+    return mask ? int((quint64((pixel & mask) >> shift) * 255) / (mask >> shift)) : 0;
+}
+
+} // namespace
 
 class X11ScreenCapture::Private {
 public:
@@ -61,32 +98,17 @@ bool X11ScreenCapture::isAvailable() const
 QList<DisplayInfo> X11ScreenCapture::displays()
 {
     QList<DisplayInfo> list;
-    if (!initialize() || !d->display) {
-        DisplayInfo info;
-        info.index = 0;
-        info.name = QStringLiteral("Primary Display");
-        info.x = 0;
-        info.y = 0;
-        info.width = DisplayWidth(d->display ? d->display : XOpenDisplay(nullptr), DefaultScreen(d->display ? d->display : XOpenDisplay(nullptr)));
-        info.height = DisplayHeight(d->display ? d->display : XOpenDisplay(nullptr), DefaultScreen(d->display ? d->display : XOpenDisplay(nullptr)));
-        info.primary = true;
-        list.append(info);
+    if (!initialize()) {
         return list;
     }
 
-    Window root = DefaultRootWindow(d->display);
-    XRRScreenResources *res = XRRGetScreenResources(d->display, root);
+    const Window root = DefaultRootWindow(d->display);
+    int eventBase = 0;
+    int errorBase = 0;
+    XRRScreenResources *res = XRRQueryExtension(d->display, &eventBase, &errorBase)
+        ? XRRGetScreenResources(d->display, root) : nullptr;
     if (!res) {
-        DisplayInfo info;
-        info.index = 0;
-        info.name = QStringLiteral("Primary Display");
-        info.x = 0;
-        info.y = 0;
-        info.width = DisplayWidth(d->display, DefaultScreen(d->display));
-        info.height = DisplayHeight(d->display, DefaultScreen(d->display));
-        info.primary = true;
-        list.append(info);
-        return list;
+        return {rootDisplay(d->display)};
     }
 
     int index = 0;
@@ -104,23 +126,19 @@ QList<DisplayInfo> X11ScreenCapture::displays()
                 info.height = crtc->height;
                 info.primary = (i == 0);
                 list.append(info);
+            }
+            if (crtc) {
                 XRRFreeCrtcInfo(crtc);
             }
+        }
+        if (output) {
             XRRFreeOutputInfo(output);
         }
     }
     XRRFreeScreenResources(res);
 
     if (list.isEmpty()) {
-        DisplayInfo info;
-        info.index = 0;
-        info.name = QStringLiteral("Primary Display");
-        info.x = 0;
-        info.y = 0;
-        info.width = DisplayWidth(d->display, DefaultScreen(d->display));
-        info.height = DisplayHeight(d->display, DefaultScreen(d->display));
-        info.primary = true;
-        list.append(info);
+        list.append(rootDisplay(d->display));
     }
     return list;
 }
@@ -132,25 +150,47 @@ bool X11ScreenCapture::capture(const DisplayInfo &display, int jpegQuality, doub
         return false;
     }
 
-    Window root = DefaultRootWindow(d->display);
-    XImage *ximg = XGetImage(d->display, root, display.x, display.y, display.width, display.height, AllPlanes, ZPixmap);
+    XImage *ximg = readRootImage(d->display, display);
     if (!ximg) {
         return false;
     }
 
-    QImage img(reinterpret_cast<const uchar *>(ximg->data), ximg->width, ximg->height, ximg->bytes_per_line, QImage::Format_RGB32);
-    QImage rgbImg = img.copy();
+    QImage rgbImg;
+    if (ximg->bits_per_pixel == 32 && ximg->red_mask == 0xff0000 && ximg->green_mask == 0xff00
+        && ximg->blue_mask == 0xff && ximg->byte_order == (QSysInfo::ByteOrder == QSysInfo::LittleEndian
+                                                             ? LSBFirst : MSBFirst)) {
+        const QImage view(reinterpret_cast<const uchar *>(ximg->data), ximg->width, ximg->height,
+                          ximg->bytes_per_line, QImage::Format_RGB32);
+        rgbImg = view.copy();
+    } else if (ximg->red_mask && ximg->green_mask && ximg->blue_mask) {
+        rgbImg = QImage(ximg->width, ximg->height, QImage::Format_RGB32);
+        for (int y = 0; !rgbImg.isNull() && y < rgbImg.height(); ++y) {
+            auto *row = reinterpret_cast<QRgb *>(rgbImg.scanLine(y));
+            for (int x = 0; x < rgbImg.width(); ++x) {
+                const unsigned long pixel = XGetPixel(ximg, x, y);
+                row[x] = qRgb(channel(pixel, ximg->red_mask), channel(pixel, ximg->green_mask),
+                              channel(pixel, ximg->blue_mask));
+            }
+        }
+    }
     XDestroyImage(ximg);
+    if (rgbImg.isNull()) {
+        return false;
+    }
 
-    if (includeCursor) {
-        XFixesCursorImage *cursor = XFixesGetCursorImage(d->display);
-        if (cursor) {
-            QImage cursorImg(reinterpret_cast<const uchar *>(cursor->pixels), cursor->width, cursor->height, cursor->width * 4, QImage::Format_ARGB32_Premultiplied);
-            int cx = cursor->x - display.x - cursor->xhot;
-            int cy = cursor->y - display.y - cursor->yhot;
+    int eventBase = 0;
+    int errorBase = 0;
+    if (includeCursor && XFixesQueryExtension(d->display, &eventBase, &errorBase)) {
+        if (auto *cursor = XFixesGetCursorImage(d->display)) {
+            QImage overlay(cursor->width, cursor->height, QImage::Format_ARGB32_Premultiplied);
+            for (int y = 0; !overlay.isNull() && y < overlay.height(); ++y) {
+                auto *row = reinterpret_cast<QRgb *>(overlay.scanLine(y));
+                for (int x = 0; x < overlay.width(); ++x) {
+                    row[x] = QRgb(cursor->pixels[y * overlay.width() + x]);
+                }
+            }
             QPainter painter(&rgbImg);
-            painter.drawImage(cx, cy, cursorImg);
-            painter.end();
+            painter.drawImage(cursor->x - display.x - cursor->xhot, cursor->y - display.y - cursor->yhot, overlay);
             XFree(cursor);
         }
     }
@@ -170,9 +210,12 @@ bool X11ScreenCapture::capture(const DisplayInfo &display, int jpegQuality, doub
     QByteArray ba;
     QBuffer buffer(&ba);
     buffer.open(QIODevice::WriteOnly);
-    finalImg.save(&buffer, "JPG", jpegQuality > 0 ? jpegQuality : 80);
-    out.jpeg = ba;
-    out.frameHash = QCryptographicHash::hash(ba, QCryptographicHash::Md5).toHex().toLongLong(nullptr, 16);
+    if (!finalImg.save(&buffer, "JPEG", jpegQuality > 0 ? jpegQuality : 80)
+        || ba.size() > 15 * 1024 * 1024) {
+        return false;
+    }
+    out.frameHash = static_cast<qint64>(qHash(ba));
+    out.jpeg = std::move(ba);
 
     return true;
 }

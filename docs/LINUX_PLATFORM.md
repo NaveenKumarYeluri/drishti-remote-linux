@@ -2,7 +2,7 @@
 
 This document describes `src/platform` (`drishti_platform`): how Drishti Remote captures the screen, injects input, synchronizes the clipboard, captures/plays audio, and stores data on Linux. For the wire protocol see [PROTOCOL.md](PROTOCOL.md); for the overall design see [ARCHITECTURE.md](ARCHITECTURE.md).
 
-The current desktop app is a controller and does not use these backends to host sessions. The X11, clipboard, PulseAudio, and XDG code exists in `src/platform`; this document also describes planned behavior, including the Wayland portal and uinput backends. See [ROADMAP.md](ROADMAP.md) for current status.
+The desktop app uses `X11ScreenCapture` for attended view-only hosting on X11. Wayland sessions can connect as controllers. The X11, clipboard, PulseAudio, and XDG code exists in `src/platform`; this document also describes planned behavior, including the Wayland portal and uinput backends. See [ROADMAP.md](ROADMAP.md) for current status.
 
 ## Capability detection
 
@@ -20,15 +20,7 @@ Every capability degrades independently: a host with no audio server, no portal,
 
 ## Screen capture (X11)
 
-`X11ScreenCapture`:
-
-- Enumerates monitors with `XRRGetMonitors` (fallback: Xinerama, then the root window geometry). Each monitor becomes a `DisplayInfo` with index, name (`DP-1`, `HDMI-A-1`, or `MONITOR<n>`), virtual-screen position, size, and primary flag. Monitors are ordered primary-first, then left-to-right/top-to-bottom, matching the Windows edition.
-- Captures a monitor rectangle with `XGetImage(..., ZPixmap)` from the root window. Most desktops deliver 32-bit BGRX; the code handles 24/32 bpp and both byte orders.
-- Composites the cursor with `XFixesGetCursorImage` when the cursor is inside the captured rectangle. The cursor image is ARGB and is alpha-blended over the frame.
-- Resizes with `QImage::scaled(..., Qt::KeepAspectRatio, Qt::SmoothTransformation)` for the requested scale (0.25–1.0), encodes JPEG with `QImageWriter`/`QImage::save` at quality 30–95, and computes a fast content hash (FNV-1a over pixels) so unchanged frames are skipped.
-- Returns `CapturedScreen { width, height, x, y, jpeg, frameHash }`; all work happens on the capture worker, never on the GUI thread.
-
-Limitations: `XGetImage` is a synchronous server round trip per frame. On very large multi-monitor desktops prefer lower FPS/scale or select a single monitor. XWayland root capture only sees XWayland windows; under Wayland use the portal backend.
+`X11ScreenCapture` enumerates connected outputs with XRandR and falls back to root geometry. It checks capture dimensions against the current root before `XGetImage`, and skips the frame if a display change invalidated the rectangle. The optional XFixes cursor is composited before resizing and JPEG encoding. The host skips unchanged frames. Capture and encoding currently run on the host's Qt event loop.
 
 ## Screen capture (Wayland, best-effort)
 

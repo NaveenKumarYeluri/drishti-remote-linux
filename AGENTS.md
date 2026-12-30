@@ -2,13 +2,13 @@
 
 > **This file is the single source of truth for the project.** Update it whenever architecture, status, commands, or decisions change. Other AIs/developers should read this first, then [docs/](docs/).
 
-Last updated: 2026-12-29
+Last updated: 2026-12-30
 
 ## 1. What we are building
 
 **Drishti Remote — Linux edition** (दृष्टि = "vision/sight") is the Linux port of the open-source remote desktop application Drishti Remote.
 
-- **Now:** Qt Widgets view-only controller over direct TCP or shared relay, plus the self-hosted relay. The next milestone is attended X11 hosting. The full host/controller app is the product goal.
+- **Now:** Qt Widgets view-only controller and opt-in attended X11 hosting over direct TCP or shared relay, plus the self-hosted relay. Interactive cross-edition verification is pending.
 - **Interoperability (hard requirement):** wire-compatible with the Windows edition (`https://github.com/NaveenKumarYeluri/drishti-remote`, .NET 11 + Avalonia) — same protocol v1, same 9-digit device IDs, same relay server, Linux ⇄ Windows sessions in both directions.
 - **Derivation:** the protocol design, relay behavior, feature set, tests structure, branding, and docs are adapted from the upstream Windows edition (AGPL-3.0-or-later). All C++ code in this repo is a from-scratch implementation of the same wire protocol; the Linux platform layer, packaging, scripts, and CI are new. See [NOTICE.md](NOTICE.md).
 - **License:** GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later).
@@ -195,14 +195,15 @@ ctest --test-dir build --output-on-failure
 ### Phase 3 — Linux platform layer
 - [x] LinuxPaths, LinuxSession, XdgAutostart helpers
 - [x] Initial X11 capture, XTest input, Qt clipboard, and PulseAudio implementations
-- [ ] Harden X11 capture and wire attended hosting into the app
+- [x] Bound X11 frame capture and wire attended view-only hosting into the app
 - [ ] Complete keyboard mapping and audio monitor handling
 - [ ] Wayland portal capture and uinput input
 
 ### Phase 4 — App (Qt Widgets)
 - [x] Windows-style MainWindow with five scrollable pages, branded sidebar, vector glyphs, and Dark/Light/System palettes
 - [x] Direct and relay view-only controller, live JPEG viewer, fullscreen and disconnect
-- [ ] Host consent dialog and sharing controls; viewer display selection and presets
+- [x] Opt-in host sharing controls, rotating code, route status and timed host consent dialog
+- [ ] Viewer display selection and presets
 - [ ] Chat, file transfer, clipboard, audio and recording UI
 - [ ] Address book, history, diagnostics, local relay controls, autostart and updater UI
 

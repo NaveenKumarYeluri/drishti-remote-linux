@@ -5,13 +5,12 @@
 - **Linux controller preview:** view-only sessions over direct TCP or a shared WebSocket relay. The Qt app supports security codes and unattended passwords, renders JPEG video, and provides fullscreen and disconnect controls. The Windows-style desktop shell includes Dark, Light, and System themes. Settings saves the display name, controller name, and relay URL.
 - **Self-hosted relay:** device-ID pairing, forwarding, health/info endpoints, loopback lifecycle controls, and a UDP reflector. GitHub Actions builds the relay container and checks `/healthz`.
 - **Protocol core:** host and controller services, direct TCP, relay and reliable UDP transports, authentication, session codecs and settings. Automated coverage includes Linux core loopback and relay sessions. A live Linux–Windows session matrix has not yet been run.
-- **Linux backends in development:** X11 capture/input, Qt clipboard, PulseAudio and XDG helpers. These are not available through the desktop UI yet.
+- **Attended X11 hosting:** opt-in sharing over direct TCP or the relay, a rotating security code, and a timed approval prompt. The host enforces view-only access. X11 input, Qt clipboard, and PulseAudio are not wired into the desktop UI.
 
-## Next: attended Linux hosting on X11
+## Next: verify interactive sessions
 
-1. Make X11 capture safe when the display is missing or monitor geometry changes, then wire it into the desktop host service.
-2. Add an explicit sharing toggle, connection status, a rotating security code, and an approval dialog with Deny as the default. Start with view-only sharing.
-3. Test Linux-to-Linux and Linux-to-Windows direct and relayed sessions, including rejection, timeout, and disconnect.
+- Exercise real X11 capture and interactive Linux-to-Linux and Linux-to-Windows direct and relayed sessions, including rejection, timeout, and disconnect.
+- Move host capture and JPEG encoding off the GUI thread.
 
 ## After hosting
 

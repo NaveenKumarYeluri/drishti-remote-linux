@@ -10,6 +10,7 @@
 #include <QPushButton>
 
 class QComboBox;
+class QCheckBox;
 class QFrame;
 class QLabel;
 class QLineEdit;
@@ -19,7 +20,10 @@ class QStackedWidget;
 namespace drishti {
 
 class ControllerService;
+class ConsentPrompt;
+class HostService;
 class ViewerWindow;
+class X11ScreenCapture;
 
 /// Desktop shell mirroring the Windows edition's MainWindow: brand sidebar with navigation,
 /// a "THIS PC" summary card, an active-session banner, and the stacked pages.
@@ -52,6 +56,9 @@ private:
     void saveSettings();
     void updateSessionBanner(const QString &text, bool active);
     void finishConnection(const QString &message);
+    void setHosting(bool enabled);
+    void refreshHosting();
+    void requestConsent(ConsentPrompt *prompt);
 
     SettingsStore m_store;
     AppSettings m_settings;
@@ -63,6 +70,13 @@ private:
 
     // Home
     QLabel *m_deviceId = nullptr;
+    QLabel *m_securityCode = nullptr;
+    QLabel *m_sharingSummary = nullptr;
+    QLabel *m_hostStatus = nullptr;
+    QCheckBox *m_acceptConnections = nullptr;
+    QPushButton *m_copyCode = nullptr;
+    HostService *m_host = nullptr;
+    X11ScreenCapture *m_screen = nullptr;
 
     // Connect
     bool m_usesPassword = false;
