@@ -20,6 +20,8 @@
 #include "core/transport/transport.h"
 #include "core/transport/udp_transport.h"
 
+#include <atomic>
+
 #include <QDir>
 #include <QFile>
 #include <QHostAddress>
@@ -30,6 +32,7 @@
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 #include <QTimer>
 #include <QUdpSocket>
 #include <QtEndian>
@@ -54,6 +57,7 @@ public:
                  CapturedScreen &out) override
     {
         Q_UNUSED(includeCursor);
+        captureThread.store(QThread::currentThread());
         ++captures;
         out.width = qMax(1, static_cast<int>(display.width * scale));
         out.height = qMax(1, static_cast<int>(display.height * scale));
@@ -64,6 +68,7 @@ public:
         return true;
     }
     int captures = 0;
+    std::atomic<QThread *> captureThread{nullptr};
 };
 
 class FakeInput : public IInputSink {
@@ -603,6 +608,8 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(promptCount == 1, 3000);
         QTRY_COMPARE_WITH_TIMEOUT(sessionAdded.count(), 1, 3000);
         QTRY_VERIFY_WITH_TIMEOUT(frameSpy.count() > 0, 3000);
+        QVERIFY(screen.captureThread.load() != nullptr);
+        QVERIFY(screen.captureThread.load() != QThread::currentThread());
         QCOMPARE(controller.transportKind(), TransportKind::DirectTcp);
         QVERIFY(controller.sessionInfo().supportsClipboard);
         QVERIFY(!controller.sessionInfo().viewOnly);

@@ -9,6 +9,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QMetaObject>
+#include <QRunnable>
 
 namespace drishti {
 
@@ -75,6 +76,37 @@ bool isHex64(const QString &value)
     return true;
 }
 
+class CaptureTask : public QRunnable {
+public:
+    using Complete = std::function<void(bool, CapturedScreen)>;
+
+    CaptureTask(IScreenCapture *screen, DisplayInfo display, int quality, double scale, Complete complete)
+        : m_screen(screen)
+        , m_display(std::move(display))
+        , m_quality(quality)
+        , m_scale(scale)
+        , m_complete(std::move(complete))
+    {
+    }
+
+    void run() override
+    {
+        CapturedScreen captured;
+        const bool ok = m_screen && m_screen->capture(m_display, m_quality, m_scale, true, captured)
+                        && !captured.jpeg.isEmpty();
+        if (m_complete) {
+            m_complete(ok, std::move(captured));
+        }
+    }
+
+private:
+    IScreenCapture *m_screen = nullptr;
+    DisplayInfo m_display;
+    int m_quality = 72;
+    double m_scale = 1.0;
+    Complete m_complete;
+};
+
 } // namespace
 
 HostSessionRunner::HostSessionRunner(const HostSessionContext &context,
@@ -94,6 +126,8 @@ HostSessionRunner::HostSessionRunner(const HostSessionContext &context,
     }
     m_videoTimer = new QTimer(this);
     connect(m_videoTimer, &QTimer::timeout, this, &HostSessionRunner::onVideoTick);
+    m_capturePool = new QThreadPool(this);
+    m_capturePool->setMaxThreadCount(1);
     m_clipboardTimer = new QTimer(this);
     m_clipboardTimer->setInterval(700);
     connect(m_clipboardTimer, &QTimer::timeout, this, &HostSessionRunner::onClipboardPoll);
@@ -107,6 +141,7 @@ HostSessionRunner::HostSessionRunner(const HostSessionContext &context,
 
 HostSessionRunner::~HostSessionRunner()
 {
+    cancelCapture();
     if (m_options.audioCapture && m_supportsAudio) {
         m_options.audioCapture->stop();
     }
@@ -184,16 +219,46 @@ void HostSessionRunner::sendSessionInfo()
     m_session->sendControl(info);
 }
 
+void HostSessionRunner::cancelCapture()
+{
+    ++m_captureGeneration;
+    m_captureInFlight = false;
+    if (m_capturePool) {
+        m_capturePool->waitForDone();
+    }
+}
+
 void HostSessionRunner::onVideoTick()
 {
-    if (m_closed || m_paused || !m_session || m_session->isClosed() || !m_options.screen || m_displays.isEmpty()
-        || m_displayIndex < 0 || m_displayIndex >= m_displays.size()) {
+    if (m_closed || m_paused || m_captureInFlight || !m_session || m_session->isClosed() || !m_options.screen
+        || m_displays.isEmpty() || m_displayIndex < 0 || m_displayIndex >= m_displays.size()) {
         return;
     }
     const DisplayInfo display = m_displays.at(m_displayIndex);
-    CapturedScreen captured;
-    if (!m_options.screen->capture(display, m_quality, m_scale, true, captured)
-        || captured.jpeg.isEmpty()) {
+    const int quality = m_quality;
+    const double scale = m_scale;
+    const quint64 generation = m_captureGeneration;
+    IScreenCapture *screen = m_options.screen;
+    m_captureInFlight = true;
+    m_capturePool->start(new CaptureTask(
+        screen, display, quality, scale,
+        [this, generation](bool ok, CapturedScreen captured) {
+            QMetaObject::invokeMethod(
+                this,
+                [this, generation, ok, captured = std::move(captured)]() mutable {
+                    onCaptureFinished(generation, ok, std::move(captured));
+                },
+                Qt::QueuedConnection);
+        }));
+}
+
+void HostSessionRunner::onCaptureFinished(quint64 generation, bool ok, CapturedScreen captured)
+{
+    m_captureInFlight = false;
+    if (generation != m_captureGeneration || m_closed) {
+        return;
+    }
+    if (!ok || captured.jpeg.isEmpty() || !m_session || m_session->isClosed()) {
         return;
     }
     if (m_hasLastFrame && captured.frameHash == m_lastFrameHash) {
@@ -210,7 +275,7 @@ void HostSessionRunner::onVideoTick()
     frame.format = VideoFramePacket::kFormatJpeg;
     frame.frameId = static_cast<int>(++m_frameId);
     frame.timestampMs = QDateTime::currentMSecsSinceEpoch();
-    frame.data = captured.jpeg;
+    frame.data = std::move(captured.jpeg);
     m_session->sendVideoFrame(frame);
 }
 
@@ -607,6 +672,7 @@ void HostSessionRunner::handleControl(const ControlMessage &msg)
         if (msg.display >= 0 && msg.display < m_displays.size()) {
             m_displayIndex = msg.display;
             m_hasLastFrame = false;
+            ++m_captureGeneration;
         }
         return;
     }
@@ -625,6 +691,7 @@ void HostSessionRunner::handleControl(const ControlMessage &msg)
         }
         m_paused = msg.paused;
         m_hasLastFrame = false;
+        ++m_captureGeneration;
         return;
     }
 
@@ -1050,6 +1117,7 @@ void HostSessionRunner::onSessionClosed(const QString &reason)
         return;
     }
     m_closed = true;
+    cancelCapture();
     if (m_videoTimer) {
         m_videoTimer->stop();
     }

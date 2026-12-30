@@ -3,10 +3,13 @@
 #include <QBuffer>
 #include <QHash>
 #include <QImage>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QPainter>
 #include <QSysInfo>
 
 #include <bit>
+#include <mutex>
 #include <utility>
 
 #include <X11/Xlib.h>
@@ -47,10 +50,31 @@ int channel(unsigned long pixel, unsigned long mask)
     return mask ? int((quint64((pixel & mask) >> shift) * 255) / (mask >> shift)) : 0;
 }
 
+void ensureXlibThreads()
+{
+    static std::once_flag threadsOnce;
+    std::call_once(threadsOnce, [] { XInitThreads(); });
+}
+
 } // namespace
 
 class X11ScreenCapture::Private {
 public:
+    bool initializeLocked()
+    {
+        if (initialized) {
+            return true;
+        }
+        ensureXlibThreads();
+        display = XOpenDisplay(nullptr);
+        if (!display) {
+            return false;
+        }
+        initialized = true;
+        return true;
+    }
+
+    mutable QMutex mutex;
     Display *display = nullptr;
     bool initialized = false;
 };
@@ -63,28 +87,26 @@ X11ScreenCapture::X11ScreenCapture(QObject *parent)
 
 X11ScreenCapture::~X11ScreenCapture()
 {
-    if (d->display) {
-        XCloseDisplay(d->display);
+    {
+        const QMutexLocker locker(&d->mutex);
+        if (d->display) {
+            XCloseDisplay(d->display);
+        }
     }
     delete d;
 }
 
 bool X11ScreenCapture::initialize()
 {
-    if (d->initialized) {
-        return true;
-    }
-    d->display = XOpenDisplay(nullptr);
-    if (!d->display) {
-        return false;
-    }
-    d->initialized = true;
-    return true;
+    const QMutexLocker locker(&d->mutex);
+    return d->initializeLocked();
 }
 
 bool X11ScreenCapture::isAvailable() const
 {
+    const QMutexLocker locker(&d->mutex);
     if (!d->initialized) {
+        ensureXlibThreads();
         Display *testDisp = XOpenDisplay(nullptr);
         if (testDisp) {
             XCloseDisplay(testDisp);
@@ -98,7 +120,8 @@ bool X11ScreenCapture::isAvailable() const
 QList<DisplayInfo> X11ScreenCapture::displays()
 {
     QList<DisplayInfo> list;
-    if (!initialize()) {
+    const QMutexLocker locker(&d->mutex);
+    if (!d->initializeLocked()) {
         return list;
     }
 
@@ -146,52 +169,56 @@ QList<DisplayInfo> X11ScreenCapture::displays()
 bool X11ScreenCapture::capture(const DisplayInfo &display, int jpegQuality, double scale, bool includeCursor,
                               CapturedScreen &out)
 {
-    if (!initialize() || !d->display) {
-        return false;
-    }
-
-    XImage *ximg = readRootImage(d->display, display);
-    if (!ximg) {
-        return false;
-    }
-
     QImage rgbImg;
-    if (ximg->bits_per_pixel == 32 && ximg->red_mask == 0xff0000 && ximg->green_mask == 0xff00
-        && ximg->blue_mask == 0xff && ximg->byte_order == (QSysInfo::ByteOrder == QSysInfo::LittleEndian
-                                                             ? LSBFirst : MSBFirst)) {
-        const QImage view(reinterpret_cast<const uchar *>(ximg->data), ximg->width, ximg->height,
-                          ximg->bytes_per_line, QImage::Format_RGB32);
-        rgbImg = view.copy();
-    } else if (ximg->red_mask && ximg->green_mask && ximg->blue_mask) {
-        rgbImg = QImage(ximg->width, ximg->height, QImage::Format_RGB32);
-        for (int y = 0; !rgbImg.isNull() && y < rgbImg.height(); ++y) {
-            auto *row = reinterpret_cast<QRgb *>(rgbImg.scanLine(y));
-            for (int x = 0; x < rgbImg.width(); ++x) {
-                const unsigned long pixel = XGetPixel(ximg, x, y);
-                row[x] = qRgb(channel(pixel, ximg->red_mask), channel(pixel, ximg->green_mask),
-                              channel(pixel, ximg->blue_mask));
-            }
+    {
+        const QMutexLocker locker(&d->mutex);
+        if (!d->initializeLocked() || !d->display) {
+            return false;
         }
-    }
-    XDestroyImage(ximg);
-    if (rgbImg.isNull()) {
-        return false;
-    }
 
-    int eventBase = 0;
-    int errorBase = 0;
-    if (includeCursor && XFixesQueryExtension(d->display, &eventBase, &errorBase)) {
-        if (auto *cursor = XFixesGetCursorImage(d->display)) {
-            QImage overlay(cursor->width, cursor->height, QImage::Format_ARGB32_Premultiplied);
-            for (int y = 0; !overlay.isNull() && y < overlay.height(); ++y) {
-                auto *row = reinterpret_cast<QRgb *>(overlay.scanLine(y));
-                for (int x = 0; x < overlay.width(); ++x) {
-                    row[x] = QRgb(cursor->pixels[y * overlay.width() + x]);
+        XImage *ximg = readRootImage(d->display, display);
+        if (!ximg) {
+            return false;
+        }
+
+        if (ximg->bits_per_pixel == 32 && ximg->red_mask == 0xff0000 && ximg->green_mask == 0xff00
+            && ximg->blue_mask == 0xff && ximg->byte_order == (QSysInfo::ByteOrder == QSysInfo::LittleEndian
+                                                                 ? LSBFirst : MSBFirst)) {
+            const QImage view(reinterpret_cast<const uchar *>(ximg->data), ximg->width, ximg->height,
+                              ximg->bytes_per_line, QImage::Format_RGB32);
+            rgbImg = view.copy();
+        } else if (ximg->red_mask && ximg->green_mask && ximg->blue_mask) {
+            rgbImg = QImage(ximg->width, ximg->height, QImage::Format_RGB32);
+            for (int y = 0; !rgbImg.isNull() && y < rgbImg.height(); ++y) {
+                auto *row = reinterpret_cast<QRgb *>(rgbImg.scanLine(y));
+                for (int x = 0; x < rgbImg.width(); ++x) {
+                    const unsigned long pixel = XGetPixel(ximg, x, y);
+                    row[x] = qRgb(channel(pixel, ximg->red_mask), channel(pixel, ximg->green_mask),
+                                  channel(pixel, ximg->blue_mask));
                 }
             }
-            QPainter painter(&rgbImg);
-            painter.drawImage(cursor->x - display.x - cursor->xhot, cursor->y - display.y - cursor->yhot, overlay);
-            XFree(cursor);
+        }
+        XDestroyImage(ximg);
+        if (rgbImg.isNull()) {
+            return false;
+        }
+
+        int eventBase = 0;
+        int errorBase = 0;
+        if (includeCursor && XFixesQueryExtension(d->display, &eventBase, &errorBase)) {
+            if (auto *cursor = XFixesGetCursorImage(d->display)) {
+                QImage overlay(cursor->width, cursor->height, QImage::Format_ARGB32_Premultiplied);
+                for (int y = 0; !overlay.isNull() && y < overlay.height(); ++y) {
+                    auto *row = reinterpret_cast<QRgb *>(overlay.scanLine(y));
+                    for (int x = 0; x < overlay.width(); ++x) {
+                        row[x] = QRgb(cursor->pixels[y * overlay.width() + x]);
+                    }
+                }
+                QPainter painter(&rgbImg);
+                painter.drawImage(cursor->x - display.x - cursor->xhot, cursor->y - display.y - cursor->yhot,
+                                  overlay);
+                XFree(cursor);
+            }
         }
     }
 

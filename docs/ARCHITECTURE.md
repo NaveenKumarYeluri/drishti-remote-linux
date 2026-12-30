@@ -81,7 +81,7 @@ Host status (`HostStatus`) exposes relay state/message, direct listener state/er
 
 ## Session pump
 
-- **Host video:** `ScreenCapture::capture` produces a JPEG for the selected display (cursor composited, optional resize, frame hash to skip unchanged frames). The runner targets `defaultMaxFps`, sends video packets, and responds to `set_stream` (quality 30–95, max FPS 5–30, scale 0.25–1.0) and `select_display`.
+- **Host video:** `ScreenCapture::capture` produces a JPEG for the selected display (cursor composited, optional resize, frame hash to skip unchanged frames). The runner targets `defaultMaxFps`, runs capture and JPEG encoding on a single-worker `QThreadPool` (at most one capture in flight), sends video packets, and responds to `set_stream` (quality 30–95, max FPS 5–30, scale 0.25–1.0) and `select_display`.
 - **Host input:** `InputSink` maps normalized screen coordinates to the monitor rectangle and injects mouse buttons/wheel; maps the wire's Windows virtual-key code to the Linux key layer and sends Unicode text.
 - **Clipboard:** `ClipboardRules` defines limits (PNG image ≤ 12 MiB; copied files ≤ 8 files, ≤ 16 MiB each, ≤ 32 MiB total), validates existing regular files, selects one clipboard type per snapshot (files → image → text), and derives SHA-256 content signatures (`t:`/`i:`/`f:`) for echo suppression. The host polls ~700 ms and pushes changes; it answers `clipboard_get` with the highest-precedence local type.
 - **Chat:** both directions send encrypted `chat { chatText }` control messages. Messages are normalized (CRLF/CR → LF, control characters other than tab/newline stripped, outer whitespace trimmed) and capped at 2000 characters; blank/oversized/malformed messages are rejected or ignored. Host transcripts (max 200 lines) and unread counts are in-memory only, cleared on session end, and never logged.
@@ -129,7 +129,7 @@ Host status (`HostStatus`) exposes relay state/message, direct listener state/er
 
 - `MainWindow` ports the Windows edition's Avalonia layout into Qt Widgets: a branded sidebar, a session banner, and scrollable This PC, Connect, Sessions, Settings, and About pages. The QSS resource resolves the Windows theme's light and dark brush colors at runtime.
 - Connect uses `ControllerService` for direct and relay connections with view-only access. The current session can be ended from the banner, Sessions page, or viewer. Settings persists device names, the relay URL, and the theme choice through `SettingsStore`.
-- **This PC** starts `HostService` only after sharing is enabled and X11 is available. It uses `X11ScreenCapture`, requires attended approval, and forces view-only at the handshake. Host capture and JPEG encoding currently run on the GUI thread.
+- **This PC** starts `HostService` only after sharing is enabled and X11 is available. It uses `X11ScreenCapture`, requires attended approval, and forces view-only at the handshake. Host capture and JPEG encoding run on a capture worker thread; `X11ScreenCapture` serializes Xlib access with a mutex.
 - `ViewerWindow` decodes JPEG off the GUI thread. It shows fullscreen and disconnect controls, the frame resolution, and the local decode rate.
 
 ## System audio

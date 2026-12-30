@@ -9,11 +9,14 @@
 #include <QObject>
 #include <QQueue>
 #include <QStringList>
+#include <QThreadPool>
 #include <QTimer>
 #include <QTimerEvent>
 #include <memory>
 
 namespace drishti {
+
+struct CapturedScreen;
 
 struct HostSessionContext {
     QString sessionId;
@@ -106,6 +109,8 @@ private:
     };
 
     void sendSessionInfo();
+    void cancelCapture();
+    void onCaptureFinished(quint64 generation, bool ok, CapturedScreen captured);
     void handleControl(const ControlMessage &msg);
     void handleBinary(const SessionPacket &packet);
     void handleFileStart(const ControlMessage &msg);
@@ -149,6 +154,9 @@ private:
     bool m_partialsPruned = false;
 
     QTimer *m_videoTimer = nullptr;
+    QThreadPool *m_capturePool = nullptr;
+    quint64 m_captureGeneration = 0;
+    bool m_captureInFlight = false;
     QTimer *m_clipboardTimer = nullptr;
     QTimer *m_outgoingTimer = nullptr;
     QTimer *m_audioTimer = nullptr;

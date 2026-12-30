@@ -116,8 +116,8 @@ The architecture mirrors the upstream Windows edition ([docs/ARCHITECTURE.md](do
 
 ### C++/Qt implementation model (differs from upstream's async/await)
 
-- Networking runs on Qt's event loop (async, non-blocking). Each session is a QObject state machine driven by readyRead/socket signals — no blocking waits anywhere.
-- The viewer decodes JPEG off the GUI thread with Qt Concurrent, keeping at most one pending frame. Moving host capture and encoding off the event loop is still planned.
+- Networking runs on Qt's event loop (async, non-blocking). Each session is a QObject state machine driven by readyRead/socket signals. Session teardown waits briefly for an in-flight capture worker to finish.
+- The viewer decodes JPEG off the GUI thread with Qt Concurrent, keeping at most one pending frame. Host capture and JPEG encoding run on a per-session worker via `QThreadPool` with at most one capture in flight; session shutdown joins the worker before releasing the capture object.
 - The current widgets use the controller service directly; separate view models are planned.
 - All protocol structs use explicit little-endian encode/decode helpers (no reliance on host byte order).
 
@@ -196,6 +196,7 @@ ctest --test-dir build --output-on-failure
 - [x] LinuxPaths, LinuxSession, XdgAutostart helpers
 - [x] Initial X11 capture, XTest input, Qt clipboard, and PulseAudio implementations
 - [x] Bound X11 frame capture and wire attended view-only hosting into the app
+- [x] Move host screen capture and JPEG encoding off the GUI thread
 - [ ] Complete keyboard mapping and audio monitor handling
 - [ ] Wayland portal capture and uinput input
 

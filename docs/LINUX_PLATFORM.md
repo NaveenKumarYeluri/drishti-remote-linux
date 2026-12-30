@@ -20,7 +20,7 @@ Every capability degrades independently: a host with no audio server, no portal,
 
 ## Screen capture (X11)
 
-`X11ScreenCapture` enumerates connected outputs with XRandR and falls back to root geometry. It checks capture dimensions against the current root before `XGetImage`, and skips the frame if a display change invalidated the rectangle. The optional XFixes cursor is composited before resizing and JPEG encoding. The host skips unchanged frames. Capture and encoding currently run on the host's Qt event loop.
+`X11ScreenCapture` enumerates connected outputs with XRandR and falls back to root geometry. It checks capture dimensions against the current root before `XGetImage`, and skips the frame if a display change invalidated the rectangle. The optional XFixes cursor is composited before resizing and JPEG encoding. The host skips unchanged frames. Capture and JPEG encoding run on a capture worker thread; Xlib calls are serialized with a mutex after one-time `XInitThreads()`.
 
 ## Screen capture (Wayland, best-effort)
 
@@ -129,5 +129,5 @@ Limitations: some desktops only expose clipboard contents while an application i
 | Audio button never appears | The host did not enable **Share system audio**, or no audio server/monitor is available. Check `pactl info` and the app log (`audio capture unavailable: ...`). |
 | Clipboard images fail | The desktop clipboard does not expose images while unfocused; focus the host app once, or copy text instead. |
 | "Start at login" is refused | The home directory or `~/.config/autostart` is not writable. Create it manually or disable the setting. |
-| High CPU on 4K multi-monitor | Lower FPS/scale or capture a single monitor in the viewer's display selector; XGetImage is synchronous. |
+| High CPU on 4K multi-monitor | Lower FPS/scale or capture a single monitor in the viewer's display selector; each frame still performs a full synchronous XGetImage on the capture worker. |
 | Qt platform plugin errors on startup | The bundled AppImage/tarball must point `QT_QPA_PLATFORM_PLUGIN_PATH` at its own `plugins/` directory (handled by the launch scripts); dev builds use the system Qt. |
