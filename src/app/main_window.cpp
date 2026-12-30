@@ -1,8 +1,11 @@
 #include "main_window.h"
 
 #include "core/net/endpoint_parser.h"
+#include "core/protocol/guid.h"
 #include "core/services/controller_service.h"
 #include "core/services/host_service.h"
+#include "core/storage/address_book.h"
+#include "core/storage/session_history.h"
 #include "host_chat_dialog.h"
 #include "platform/linux_session.h"
 #include "platform/x11_screen_capture.h"
@@ -17,6 +20,10 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDesktopServices>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QGridLayout>
+#include <QLocale>
 #include <QStyle>
 #include <QStatusBar>
 #include <QUrl>
@@ -104,6 +111,19 @@ QLineEdit *lineEdit(QWidget *parent, const QString &placeholder)
     edit->setPlaceholderText(placeholder);
     edit->setMinimumHeight(38);
     return edit;
+}
+
+void clearLayout(QLayout *layout)
+{
+    while (QLayoutItem *item = layout->takeAt(0)) {
+        if (QWidget *widget = item->widget()) {
+            delete widget;
+        }
+        if (QLayout *child = item->layout()) {
+            clearLayout(child);
+        }
+        delete item;
+    }
 }
 
 } // namespace
@@ -222,7 +242,9 @@ QWidget *MainWindow::createContent()
     dot->setFixedSize(10, 10);
     m_bannerText = label(QString(), "bannerText", m_banner);
     auto *endButton = button(tr("End session"), "danger", m_banner);
-    connect(endButton, &QPushButton::clicked, this, [this]() { finishConnection(tr("Disconnected.")); });
+    connect(endButton, &QPushButton::clicked, this, [this]() {
+        finishConnection(tr("Disconnected."), QStringLiteral("completed"));
+    });
     bannerLayout->addWidget(dot, 0, Qt::AlignVCenter);
     bannerLayout->addWidget(m_bannerText, 1);
     bannerLayout->addWidget(endButton);
@@ -391,6 +413,7 @@ QWidget *MainWindow::createConnectPage()
         m_directMode->setChecked(direct);
         m_targetLabel->setText(direct ? tr("ADDRESS") : tr("DEVICE ID"));
         m_target->setPlaceholderText(direct ? tr("host or host:port") : tr("9-digit device ID"));
+        updateRelayHint();
     };
     connect(m_relayMode, &ModeCard::clicked, this, [selectMode]() { selectMode(false); });
     connect(m_directMode, &ModeCard::clicked, this, [selectMode]() { selectMode(true); });
@@ -406,6 +429,9 @@ QWidget *MainWindow::createConnectPage()
     m_target->setClearButtonEnabled(true);
     targetLayout->addWidget(m_targetLabel);
     targetLayout->addWidget(m_target);
+    m_relayHint = caption(QString(), targetField);
+    m_relayHint->hide();
+    targetLayout->addWidget(m_relayHint);
     form->addWidget(targetField);
 
     // Authentication
@@ -495,11 +521,45 @@ QWidget *MainWindow::createConnectPage()
     connect(m_target, &QLineEdit::returnPressed, m_connectBtn, &QPushButton::click);
     connect(m_secret, &QLineEdit::returnPressed, m_connectBtn, &QPushButton::click);
     connect(m_controllerName, &QLineEdit::returnPressed, m_connectBtn, &QPushButton::click);
-    connect(m_target, &QLineEdit::textChanged, this, connectAndClear);
+    connect(m_target, &QLineEdit::textChanged, this, [this, connectAndClear] {
+        connectAndClear();
+        updateRelayHint();
+    });
     connect(m_secret, &QLineEdit::textChanged, this, connectAndClear);
     form->addStretch();
 
     addRow(layout, formCard);
+
+    m_groupFilter = AddressBook::allFilter();
+    m_addressBookCard = card(page);
+    auto *bookLayout = cardLayout(m_addressBookCard, 20, 12);
+    bookLayout->addWidget(h2(tr("Address book"), m_addressBookCard));
+    bookLayout->addWidget(caption(
+        tr("Saved computers for quick reconnect. Star favorites, group devices, "
+           "or give a device its own relay server."),
+        m_addressBookCard));
+    m_savedSearch = lineEdit(m_addressBookCard, tr("Search saved devices by name, address, group, or relay"));
+    m_savedSearch->setClearButtonEnabled(true);
+    connect(m_savedSearch, &QLineEdit::textChanged, this, [this] { refreshAddressBook(); });
+    bookLayout->addWidget(m_savedSearch);
+
+    auto *filtersHost = new QWidget(m_addressBookCard);
+    m_groupFilters = new QGridLayout(filtersHost);
+    m_groupFilters->setContentsMargins(0, 0, 0, 0);
+    m_groupFilters->setHorizontalSpacing(8);
+    m_groupFilters->setVerticalSpacing(8);
+    bookLayout->addWidget(filtersHost);
+
+    m_savedEmpty = caption(QString(), m_addressBookCard);
+    m_savedEmpty->hide();
+    bookLayout->addWidget(m_savedEmpty);
+    m_savedList = new QVBoxLayout;
+    m_savedList->setSpacing(8);
+    bookLayout->addLayout(m_savedList);
+    m_addressBookCard->hide();
+    addRow(layout, m_addressBookCard);
+    refreshAddressBook();
+
     addRow(layout, infoBox(
               tr("Connections are end-to-end encrypted with SRP-6a and AES-256-GCM. A relay server only forwards encrypted packets — it never sees your screen, code, or password."),
               page));
@@ -550,7 +610,9 @@ QWidget *MainWindow::createSessionsPage()
     m_sessionStatus = label(QString(), "statusText", activeCard);
     activeRow->addWidget(m_sessionStatus, 1);
     auto *endButton = button(tr("Disconnect"), "dangerOutline", activeCard);
-    connect(endButton, &QPushButton::clicked, this, [this]() { finishConnection(tr("Disconnected.")); });
+    connect(endButton, &QPushButton::clicked, this, [this]() {
+        finishConnection(tr("Disconnected."), QStringLiteral("completed"));
+    });
     activeRow->addWidget(endButton, 0, Qt::AlignVCenter);
     activeLayout->addLayout(activeRow);
     m_sessionActive = activeCard;
@@ -567,9 +629,31 @@ QWidget *MainWindow::createSessionsPage()
     hostSessionsLayout->addLayout(m_hostSessionsList);
     m_hostSessionsCard->hide();
 
+    m_historyCard = card(page);
+    auto *historyLayout = cardLayout(m_historyCard, 20, 12);
+    auto *historyHeader = new QHBoxLayout;
+    historyHeader->setSpacing(12);
+    historyHeader->addWidget(h2(tr("Session history"), m_historyCard), 1);
+    m_clearHistory = button(tr("Clear history"), "secondary", m_historyCard);
+    connect(m_clearHistory, &QPushButton::clicked, this, &MainWindow::clearHistory);
+    historyHeader->addWidget(m_clearHistory, 0, Qt::AlignVCenter);
+    historyLayout->addLayout(historyHeader);
+    historyLayout->addWidget(caption(
+        tr("Connections you hosted and joined on this PC. Newest sessions appear first."),
+        m_historyCard));
+    m_historyEmpty = caption(
+        tr("No sessions yet. Completed outgoing and incoming sessions will be listed here."),
+        m_historyCard);
+    historyLayout->addWidget(m_historyEmpty);
+    m_historyList = new QVBoxLayout;
+    m_historyList->setSpacing(8);
+    historyLayout->addLayout(m_historyList);
+
     addRow(layout, emptyCard);
     addRow(layout, activeCard);
     addRow(layout, m_hostSessionsCard);
+    addRow(layout, m_historyCard);
+    refreshHistory();
     return wrapPage(page, 1000);
 }
 
@@ -746,6 +830,28 @@ void MainWindow::setHosting(bool enabled)
         connect(m_host, &HostService::consentRequested, this, &MainWindow::requestConsent);
         connect(m_host, &HostService::sessionUnreadChanged, this,
                 [this](const QString &, int) { refreshHostSessions(); });
+        connect(m_host, &HostService::sessionAdded, this, [this](const ActiveHostSession &session) {
+            m_hostSessionDetails.insert(session.id, session);
+            refreshHostSessions();
+        });
+        connect(m_host, &HostService::sessionRemoved, this,
+                [this](const QString &id, const QString &reason) {
+                    const ActiveHostSession session = m_hostSessionDetails.take(id);
+                    if (!session.id.isEmpty()) {
+                        SessionHistoryEntry entry;
+                        entry.id = guidKey(newGuid());
+                        entry.timestampUtc = QDateTime::currentDateTimeUtc();
+                        entry.direction = QStringLiteral("incoming");
+                        entry.peerName = session.controllerName;
+                        entry.mode = transportKindName(session.transportKind);
+                        entry.authMode = session.authMode;
+                        entry.outcome = SessionHistoryRules::outcomeForCloseReason(reason);
+                        entry.durationSeconds = qMax(
+                            0, static_cast<int>(session.connectedAtUtc.secsTo(QDateTime::currentDateTimeUtc())));
+                        recordHistory(entry);
+                    }
+                    refreshHostSessions();
+                });
     } else {
         m_host->updateOptions(options);
     }
@@ -870,6 +976,327 @@ void MainWindow::openHostChat(const ActiveHostSession &session)
     dialog->activateWindow();
 }
 
+void MainWindow::refreshAddressBook()
+{
+    if (!m_addressBookCard || !m_savedList || !m_groupFilters) {
+        return;
+    }
+    if (m_settings.savedDevices.isEmpty()) {
+        clearLayout(m_savedList);
+        clearLayout(m_groupFilters);
+        m_addressBookCard->hide();
+        return;
+    }
+
+    QStringList groupNames = AddressBook::groups(m_settings);
+    bool hasUngrouped = false;
+    for (const SavedDevice &device : m_settings.savedDevices) {
+        if (device.group.trimmed().isEmpty()) {
+            hasUngrouped = true;
+            break;
+        }
+    }
+    QStringList filters;
+    filters << AddressBook::allFilter() << AddressBook::favoritesFilter();
+    filters.append(groupNames);
+    if (hasUngrouped) {
+        filters << AddressBook::ungroupedFilter();
+    }
+    bool filterValid = false;
+    for (const QString &filter : filters) {
+        if (filter.compare(m_groupFilter, Qt::CaseInsensitive) == 0) {
+            filterValid = true;
+            break;
+        }
+    }
+    if (!filterValid) {
+        m_groupFilter = AddressBook::allFilter();
+    }
+
+    clearLayout(m_groupFilters);
+    int filterIndex = 0;
+    for (const QString &filter : filters) {
+        auto *pill = button(filter, "pill", m_addressBookCard);
+        pill->setCheckable(true);
+        pill->setChecked(filter.compare(m_groupFilter, Qt::CaseInsensitive) == 0);
+        connect(pill, &QPushButton::clicked, this, [this, filter] {
+            m_groupFilter = filter;
+            QTimer::singleShot(0, this, &MainWindow::refreshAddressBook);
+        });
+        m_groupFilters->addWidget(pill, filterIndex / 5, filterIndex % 5);
+        ++filterIndex;
+    }
+
+    clearLayout(m_savedList);
+    const QList<SavedDevice> devices = AddressBook::filtered(m_settings, m_savedSearch->text(), m_groupFilter);
+    m_savedEmpty->setVisible(devices.isEmpty());
+    m_savedEmpty->setText(tr("No saved devices match your search or filter."));
+    for (const SavedDevice &device : devices) {
+        const QString mode = AddressBook::modeOf(device);
+        const QString target = AddressBook::targetOf(device);
+        auto *row = subtle(m_addressBookCard);
+        auto *rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(10, 10, 10, 10);
+        rowLayout->setSpacing(10);
+        rowLayout->addWidget(iconTile(mode == QLatin1String("direct") ? Icons::Name::Monitor : Icons::Name::Globe,
+                                      QStringLiteral("iconAccent"), row),
+                             0, Qt::AlignVCenter);
+        auto *titles = new QVBoxLayout;
+        titles->setSpacing(2);
+        auto *nameRow = new QHBoxLayout;
+        nameRow->setSpacing(8);
+        nameRow->addWidget(label(AddressBook::displayNameOf(device), "h3", row));
+        if (!device.group.trimmed().isEmpty()) {
+            nameRow->addWidget(chip(device.group.trimmed(), QStringLiteral("chipAccent"), row), 0,
+                               Qt::AlignVCenter);
+        }
+        nameRow->addStretch();
+        titles->addLayout(nameRow);
+        const QString lastUsed = device.lastConnectedUtc.isValid()
+            ? QLocale().toString(device.lastConnectedUtc.toLocalTime(), QStringLiteral("MMM d, HH:mm"))
+            : tr("Never");
+        titles->addWidget(caption(tr("%1 · %2 · Last used %3")
+                                      .arg(target, mode == QLatin1String("direct") ? tr("Direct") : tr("Relay"),
+                                           lastUsed),
+                                  row));
+        if (mode == QLatin1String("relay") && !device.relayUrl.trimmed().isEmpty()) {
+            auto *relayRow = new QHBoxLayout;
+            relayRow->setSpacing(0);
+            relayRow->addWidget(chip(tr("Relay: %1").arg(device.relayUrl.trimmed()), QStringLiteral("chip"), row));
+            relayRow->addStretch();
+            titles->addLayout(relayRow);
+        }
+        rowLayout->addLayout(titles, 1);
+
+        auto *favoriteButton = button(device.isFavorite ? QStringLiteral("★") : QStringLiteral("☆"), "ghost", row);
+        favoriteButton->setToolTip(device.isFavorite ? tr("Remove from favorites") : tr("Add to favorites"));
+        favoriteButton->setFixedWidth(34);
+        connect(favoriteButton, &QPushButton::clicked, this, [this, mode, target] {
+            AppSettings updated = m_settings;
+            if (SavedDevice *saved = AddressBook::find(updated, mode, target)) {
+                saved->isFavorite = !saved->isFavorite;
+            }
+            if (m_store.save(updated)) {
+                m_settings = updated;
+            } else {
+                statusBar()->showMessage(tr("Saved devices could not be saved."), 4000);
+            }
+            QTimer::singleShot(0, this, &MainWindow::refreshAddressBook);
+        });
+        rowLayout->addWidget(favoriteButton, 0, Qt::AlignVCenter);
+
+        auto *useButton = button(tr("Use"), "secondary", row);
+        connect(useButton, &QPushButton::clicked, this, [this, device] {
+            if (AddressBook::modeOf(device) == QLatin1String("direct")) {
+                m_directMode->click();
+            } else {
+                m_relayMode->click();
+            }
+            m_target->setText(AddressBook::targetOf(device));
+            m_errorFrame->hide();
+            m_secret->setFocus(Qt::OtherFocusReason);
+        });
+        rowLayout->addWidget(useButton, 0, Qt::AlignVCenter);
+
+        auto *editButton = button(tr("Edit"), "ghost", row);
+        connect(editButton, &QPushButton::clicked, this, [this, mode, target] {
+            const SavedDevice *current = AddressBook::find(m_settings, mode, target);
+            if (!current) {
+                refreshAddressBook();
+                return;
+            }
+            const SavedDevice editing = *current;
+            QDialog dialog(this);
+            dialog.setObjectName(QStringLiteral("editDeviceDialog"));
+            dialog.setWindowTitle(tr("Edit saved device"));
+            dialog.setMinimumWidth(430);
+            auto *dialogLayout = new QVBoxLayout(&dialog);
+            dialogLayout->setContentsMargins(20, 18, 20, 18);
+            dialogLayout->setSpacing(12);
+            dialogLayout->addWidget(h2(tr("Edit saved device"), &dialog));
+            auto *nameEdit = lineEdit(&dialog, tr("Name for this computer"));
+            nameEdit->setText(editing.name);
+            nameEdit->setMaxLength(AppSettings::kMaxSavedDeviceNameLength);
+            dialogLayout->addWidget(field(&dialog, tr("DISPLAY NAME"), nameEdit));
+            auto *groupEdit = lineEdit(&dialog, tr("e.g. Office, Family"));
+            groupEdit->setText(editing.group);
+            groupEdit->setMaxLength(AppSettings::kMaxSavedDeviceGroupLength);
+            dialogLayout->addWidget(field(&dialog, tr("GROUP"), groupEdit));
+            QLineEdit *relayEdit = nullptr;
+            if (AddressBook::modeOf(editing) == QLatin1String("relay")) {
+                relayEdit = lineEdit(&dialog, tr("Leave blank to use your default relay URL"));
+                relayEdit->setText(editing.relayUrl);
+                dialogLayout->addWidget(field(
+                    &dialog, tr("RELAY SERVER FOR THIS DEVICE (OPTIONAL)"), relayEdit,
+                    tr("Set this when the device is registered on a different relay server.")));
+            }
+            auto *favorite = new QCheckBox(tr("Favorite"), &dialog);
+            favorite->setChecked(editing.isFavorite);
+            dialogLayout->addWidget(favorite);
+            auto *error = label(QString(), "statusError", &dialog);
+            error->hide();
+            dialogLayout->addWidget(error);
+            auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+            buttons->button(QDialogButtonBox::Save)->setObjectName(QStringLiteral("primary"));
+            buttons->button(QDialogButtonBox::Cancel)->setObjectName(QStringLiteral("secondary"));
+            connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+                AppSettings updated = m_settings;
+                QString validationError;
+                if (!AddressBook::applyEdit(updated, mode, target, nameEdit->text(), groupEdit->text(),
+                                            favorite->isChecked(), relayEdit ? relayEdit->text() : QString(),
+                                            &validationError)) {
+                    error->setText(validationError);
+                    error->show();
+                    return;
+                }
+                if (!m_store.save(updated)) {
+                    error->setText(tr("Saved devices could not be saved."));
+                    error->show();
+                    return;
+                }
+                m_settings = updated;
+                dialog.accept();
+                QTimer::singleShot(0, this, [this] {
+                    refreshAddressBook();
+                    updateRelayHint();
+                });
+            });
+            connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+            dialog.exec();
+        });
+        rowLayout->addWidget(editButton, 0, Qt::AlignVCenter);
+
+        auto *removeButton = button(tr("Remove"), "ghost", row);
+        connect(removeButton, &QPushButton::clicked, this, [this, mode, target] {
+            AppSettings updated = m_settings;
+            AddressBook::remove(updated, mode, target);
+            if (m_store.save(updated)) {
+                m_settings = updated;
+            } else {
+                statusBar()->showMessage(tr("Saved devices could not be saved."), 4000);
+            }
+            QTimer::singleShot(0, this, [this] {
+                refreshAddressBook();
+                updateRelayHint();
+            });
+        });
+        rowLayout->addWidget(removeButton, 0, Qt::AlignVCenter);
+        m_savedList->addWidget(row);
+    }
+    m_addressBookCard->show();
+}
+
+void MainWindow::updateRelayHint()
+{
+    if (!m_relayHint || !m_target) {
+        return;
+    }
+    if (m_directSelected) {
+        m_relayHint->hide();
+        return;
+    }
+    const QString id = AddressBook::normalizeDeviceIdInput(m_target->text());
+    const QString override = AddressBook::relayOverride(m_settings, id);
+    if (override.isEmpty()) {
+        m_relayHint->hide();
+        return;
+    }
+    m_relayHint->setText(tr("Uses this device's saved relay: %1").arg(override));
+    m_relayHint->show();
+}
+
+void MainWindow::refreshHistory()
+{
+    if (!m_historyList) {
+        return;
+    }
+    clearLayout(m_historyList);
+    if (m_clearHistory) {
+        m_clearHistory->setEnabled(!m_settings.history.isEmpty());
+    }
+    if (m_historyEmpty) {
+        m_historyEmpty->setVisible(m_settings.history.isEmpty());
+    }
+    for (const SessionHistoryEntry &entry : m_settings.history) {
+        const SessionHistoryView view = SessionHistoryRules::describe(entry);
+        auto *row = subtle(m_historyCard);
+        auto *rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(10, 10, 10, 10);
+        rowLayout->setSpacing(12);
+        rowLayout->addWidget(iconTile(view.incoming ? Icons::Name::Monitor : Icons::Name::Globe,
+                                      QStringLiteral("iconAccent"), row),
+                             0, Qt::AlignVCenter);
+        auto *titles = new QVBoxLayout;
+        titles->setSpacing(2);
+        titles->addWidget(label(view.peerName, "h3", row));
+        titles->addWidget(caption(view.detailLine, row));
+        rowLayout->addLayout(titles, 1);
+        const QString tone = view.success ? QStringLiteral("chipOnline")
+            : view.failure ? QStringLiteral("chipError") : QStringLiteral("chip");
+        rowLayout->addWidget(chip(view.outcomeLabel, tone, row), 0, Qt::AlignVCenter);
+        auto *timing = new QVBoxLayout;
+        timing->setSpacing(2);
+        auto *when = caption(view.whenText, row);
+        when->setAlignment(Qt::AlignRight);
+        timing->addWidget(when);
+        if (!view.durationText.isEmpty()) {
+            auto *duration = caption(view.durationText, row);
+            duration->setAlignment(Qt::AlignRight);
+            timing->addWidget(duration);
+        }
+        rowLayout->addLayout(timing);
+        m_historyList->addWidget(row);
+    }
+}
+
+void MainWindow::clearHistory()
+{
+    if (m_settings.history.isEmpty()) {
+        return;
+    }
+    AppSettings updated = m_settings;
+    updated.history.clear();
+    if (!m_store.save(updated)) {
+        statusBar()->showMessage(tr("Session history could not be saved."), 4000);
+        return;
+    }
+    m_settings = updated;
+    refreshHistory();
+}
+
+void MainWindow::recordHistory(SessionHistoryEntry entry)
+{
+    if (entry.id.trimmed().isEmpty()) {
+        entry.id = guidKey(newGuid());
+    }
+    if (!entry.timestampUtc.isValid()) {
+        entry.timestampUtc = QDateTime::currentDateTimeUtc();
+    }
+    m_settings.addHistory(entry);
+    if (!m_store.save(m_settings)) {
+        statusBar()->showMessage(tr("Session history could not be saved."), 4000);
+    }
+    refreshHistory();
+}
+
+void MainWindow::recordOutgoingHistory(const QString &outcome)
+{
+    if (!m_sessionConnected) {
+        return;
+    }
+    SessionHistoryEntry entry;
+    entry.id = guidKey(newGuid());
+    entry.timestampUtc = QDateTime::currentDateTimeUtc();
+    entry.direction = QStringLiteral("outgoing");
+    entry.peerName = m_sessionHostName.trimmed().isEmpty() ? m_pendingTarget : m_sessionHostName.trimmed();
+    entry.mode = m_pendingMode;
+    entry.authMode = m_sessionAuth;
+    entry.outcome = outcome.trimmed().isEmpty() ? QStringLiteral("completed") : outcome;
+    entry.durationSeconds = qMax(0, static_cast<int>(m_sessionStartedUtc.secsTo(QDateTime::currentDateTimeUtc())));
+    m_sessionConnected = false;
+    recordHistory(entry);
+}
+
 void MainWindow::requestConsent(ConsentPrompt *prompt)
 {
     auto *dialog = new QMessageBox(QMessageBox::Question, tr("Incoming connection"), QString(),
@@ -926,6 +1353,7 @@ void MainWindow::refreshSettingsPage()
     m_controllerNameSetting->setText(m_settings.controllerName);
     m_relayUrl->setText(m_settings.relayUrl);
     m_controllerName->setText(m_settings.effectiveControllerName());
+    updateRelayHint();
 }
 
 void MainWindow::saveSettings()
@@ -953,6 +1381,7 @@ void MainWindow::saveSettings()
     m_settings = updated;
     Theme::apply(*qApp, m_settings.theme);
     refreshSettingsPage();
+    updateRelayHint();
     m_settingsStatus->setObjectName(QStringLiteral("statusSuccess"));
     m_settingsStatus->setText(tr("Settings saved."));
     m_settingsStatus->style()->unpolish(m_settingsStatus);
@@ -973,21 +1402,25 @@ void MainWindow::updateSessionBanner(const QString &text, bool active)
 void MainWindow::onConnectClicked()
 {
     if (m_controller) {
-        finishConnection(tr("Disconnected."));
+        finishConnection(tr("Disconnected."), QStringLiteral("completed"));
         return;
     }
-    const QString target = m_target->text().trimmed();
+    QString target = m_target->text().trimmed();
     QString host;
     int port = 0;
-    if (m_directSelected && !EndpointParser::tryParseDirectAddress(target, AppSettings::kDefaultDirectPort, host, port)) {
+    if (m_directSelected
+        && !EndpointParser::tryParseDirectAddress(target, AppSettings::kDefaultDirectPort, host, port)) {
         showInlineError(m_errorBox, tr("Enter a host address and an optional port."));
         m_errorFrame->show();
         return;
     }
-    if (!m_directSelected && !AppSettings::isValidDeviceId(target)) {
-        showInlineError(m_errorBox, tr("Enter a valid 9-digit device ID."));
-        m_errorFrame->show();
-        return;
+    if (!m_directSelected) {
+        target = AddressBook::normalizeDeviceIdInput(target);
+        if (!AppSettings::isValidDeviceId(target)) {
+            showInlineError(m_errorBox, tr("Enter a valid 9-digit device ID."));
+            m_errorFrame->show();
+            return;
+        }
     }
     const QString secret = m_secret->text();
     if (secret.isEmpty()) {
@@ -995,6 +1428,17 @@ void MainWindow::onConnectClicked()
         m_errorFrame->show();
         return;
     }
+
+    const QString mode = m_directSelected ? QStringLiteral("direct") : QStringLiteral("relay");
+    const QString storedTarget = m_directSelected ? AddressBook::canonicalDirectTarget(host, port) : target;
+    const QString relayUrl = m_directSelected ? m_settings.relayUrl : AddressBook::resolvedRelayUrl(m_settings, target);
+    m_pendingMode = mode;
+    m_pendingTarget = storedTarget;
+    m_pendingRelayUrl = relayUrl;
+    m_pendingAuth = m_usesPassword ? QStringLiteral("password") : QStringLiteral("code");
+    m_sessionConnected = false;
+    m_sessionHostName.clear();
+    m_sessionAuth.clear();
 
     ControllerOptions options;
     options.controllerName = m_controllerName->text().trimmed().isEmpty()
@@ -1006,21 +1450,35 @@ void MainWindow::onConnectClicked()
         if (m_viewer) {
             return;
         }
+        m_sessionConnected = true;
+        m_sessionStartedUtc = QDateTime::currentDateTimeUtc();
+        m_sessionHostName = info.hostName;
+        m_sessionAuth = info.authMode.isEmpty() ? m_pendingAuth : info.authMode;
+        AddressBook::recordConnection(m_settings, m_pendingMode, m_pendingTarget, info.hostName,
+                                      m_pendingRelayUrl);
+        if (!m_store.save(m_settings)) {
+            statusBar()->showMessage(tr("Saved devices could not be saved."), 4000);
+        }
+        refreshAddressBook();
+        m_target->setText(m_pendingTarget);
         const QString hostName = info.hostName.isEmpty() ? tr("Remote host") : info.hostName;
         const QString status = tr("Connected to %1 (view only).").arg(hostName);
         m_progress->hide();
         m_status->setText(status);
         m_connectBtn->setText(tr("Disconnect"));
         m_viewer = new ViewerWindow(info, m_controller.data(), this);
-        connect(m_viewer.data(), &ViewerWindow::finished, this, [this]() { finishConnection(tr("Disconnected.")); });
+        connect(m_viewer.data(), &ViewerWindow::finished, this, [this]() {
+            finishConnection(tr("Disconnected."), QStringLiteral("completed"));
+        });
         updateSessionBanner(status, true);
         m_viewer->show();
     });
     connect(m_controller, &ControllerService::failed, this, [this](const QString &code, const QString &message) {
-        finishConnection(tr("Connection failed: %1").arg(message.isEmpty() ? code : message));
+        finishConnection(tr("Connection failed: %1").arg(message.isEmpty() ? code : message), QString());
     });
     connect(m_controller, &ControllerService::closed, this, [this](const QString &reason) {
-        finishConnection(tr("Connection closed: %1").arg(reason));
+        finishConnection(tr("Connection closed: %1").arg(reason),
+                         SessionHistoryRules::outcomeForCloseReason(reason));
     });
     m_secret->clear();
     m_progress->show();
@@ -1029,16 +1487,16 @@ void MainWindow::onConnectClicked()
     m_sessionStatus->setText(m_status->text());
     m_sessionEmpty->hide();
     m_sessionActive->show();
-    const QString auth = m_usesPassword ? QStringLiteral("password") : QStringLiteral("code");
     if (m_directSelected) {
-        m_controller->connectDirect(host, port, secret, auth, true);
+        m_controller->connectDirect(host, port, secret, m_pendingAuth, true);
     } else {
-        m_controller->connectRelay(m_settings.relayUrl, target, secret, auth, true);
+        m_controller->connectRelay(m_pendingRelayUrl, target, secret, m_pendingAuth, true);
     }
 }
 
-void MainWindow::finishConnection(const QString &message)
+void MainWindow::finishConnection(const QString &message, const QString &outcome)
 {
+    recordOutgoingHistory(outcome);
     if (m_controller) {
         auto *controller = m_controller.data();
         m_controller = nullptr;

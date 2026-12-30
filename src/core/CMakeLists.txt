@@ -15,7 +15,9 @@ add_library(drishti_core STATIC
     session/handshake.cpp session/handshake.h
     net/endpoint_parser.cpp net/endpoint_parser.h
     net/lan_discovery.cpp net/lan_discovery.h
+    storage/address_book.cpp storage/address_book.h
     storage/app_settings.cpp storage/app_settings.h
+    storage/session_history.cpp storage/session_history.h
     storage/settings_store.cpp storage/settings_store.h
     platform/audio_pcm_converter.cpp platform/audio_pcm_converter.h
     platform/abstractions.h

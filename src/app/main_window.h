@@ -1,9 +1,11 @@
 #pragma once
 
+#include "core/services/host_options.h"
 #include "core/storage/settings_store.h"
 #include "styles/icons.h"
 #include "styles/nav_button.h"
 
+#include <QDateTime>
 #include <QHash>
 #include <QMainWindow>
 #include <QPointer>
@@ -12,6 +14,7 @@
 class QComboBox;
 class QCheckBox;
 class QFrame;
+class QGridLayout;
 class QLabel;
 class QLineEdit;
 class QProgressBar;
@@ -26,7 +29,6 @@ class HostChatDialog;
 class HostService;
 class ViewerWindow;
 class X11ScreenCapture;
-struct ActiveHostSession;
 
 /// Desktop shell mirroring the Windows edition's MainWindow: brand sidebar with navigation,
 /// a "THIS PC" summary card, an active-session banner, and the stacked pages.
@@ -58,12 +60,18 @@ private:
     void refreshSettingsPage();
     void saveSettings();
     void updateSessionBanner(const QString &text, bool active);
-    void finishConnection(const QString &message);
     void setHosting(bool enabled);
     void refreshHosting();
     void refreshHostSessions();
     void openHostChat(const ActiveHostSession &session);
     void requestConsent(ConsentPrompt *prompt);
+    void refreshAddressBook();
+    void updateRelayHint();
+    void refreshHistory();
+    void clearHistory();
+    void recordHistory(SessionHistoryEntry entry);
+    void recordOutgoingHistory(const QString &outcome);
+    void finishConnection(const QString &message, const QString &outcome);
 
     SettingsStore m_store;
     AppSettings m_settings;
@@ -89,6 +97,7 @@ private:
     QLineEdit *m_secret = nullptr;
     QLineEdit *m_controllerName = nullptr;
     QLabel *m_targetLabel = nullptr;
+    QLabel *m_relayHint = nullptr;
     QLabel *m_authHint = nullptr;
     QLabel *m_errorBox = nullptr;
     QFrame *m_errorFrame = nullptr;
@@ -98,6 +107,20 @@ private:
     ModeCard *m_relayMode = nullptr;
     ModeCard *m_directMode = nullptr;
     bool m_directSelected = false;
+    QFrame *m_addressBookCard = nullptr;
+    QLineEdit *m_savedSearch = nullptr;
+    QGridLayout *m_groupFilters = nullptr;
+    QVBoxLayout *m_savedList = nullptr;
+    QLabel *m_savedEmpty = nullptr;
+    QString m_groupFilter;
+    QString m_pendingMode;
+    QString m_pendingTarget;
+    QString m_pendingRelayUrl;
+    QString m_pendingAuth;
+    QString m_sessionHostName;
+    QString m_sessionAuth;
+    QDateTime m_sessionStartedUtc;
+    bool m_sessionConnected = false;
 
     // Sessions
     QFrame *m_sessionEmpty = nullptr;
@@ -106,6 +129,11 @@ private:
     QFrame *m_hostSessionsCard = nullptr;
     QVBoxLayout *m_hostSessionsList = nullptr;
     QHash<QString, QPointer<HostChatDialog>> m_hostChats;
+    QHash<QString, ActiveHostSession> m_hostSessionDetails;
+    QFrame *m_historyCard = nullptr;
+    QVBoxLayout *m_historyList = nullptr;
+    QPushButton *m_clearHistory = nullptr;
+    QLabel *m_historyEmpty = nullptr;
 
     // Settings
     QLineEdit *m_displayName = nullptr;

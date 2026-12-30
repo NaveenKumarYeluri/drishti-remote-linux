@@ -418,7 +418,7 @@ QPushButton#statsChip:hover {
 }
 
 /* ---------- Chat ---------- */
-QDialog#hostChat {
+QDialog#hostChat, QDialog#editDeviceDialog {
     background-color: @appBackground@;
 }
 

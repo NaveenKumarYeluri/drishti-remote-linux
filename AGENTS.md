@@ -8,7 +8,7 @@ Last updated: 2026-12-30
 
 **Drishti Remote — Linux edition** (दृष्टि = "vision/sight") is the Linux port of the open-source remote desktop application Drishti Remote.
 
-- **Now:** Qt Widgets view-only controller, encrypted in-session chat, and opt-in attended X11 hosting over direct TCP or shared relay, plus the self-hosted relay. Interactive cross-edition verification is pending.
+- **Now:** Qt Widgets view-only controller with address book and session history, encrypted in-session chat, and opt-in attended X11 hosting over direct TCP or shared relay, plus the self-hosted relay. Interactive cross-edition verification is pending.
 - **Interoperability (hard requirement):** wire-compatible with the Windows edition (`https://github.com/NaveenKumarYeluri/drishti-remote`, .NET 11 + Avalonia) — same protocol v1, same 9-digit device IDs, same relay server, Linux ⇄ Windows sessions in both directions.
 - **Derivation:** the protocol design, relay behavior, feature set, tests structure, branding, and docs are adapted from the upstream Windows edition (AGPL-3.0-or-later). All C++ code in this repo is a from-scratch implementation of the same wire protocol; the Linux platform layer, packaging, scripts, and CI are new. See [NOTICE.md](NOTICE.md).
 - **License:** GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later).
@@ -73,7 +73,8 @@ src/
     session/                            SessionHandshake (host + controller state machines), HandshakeErrors
     services/                           HostService, HostOptions, HostSessionRunner, ControllerService,
                                         ConsentPrompt, ChatModels, ConnectionQuality
-    storage/                            AppSettings, SettingsStore (XDG paths, same camelCase JSON schema)
+    storage/                            AppSettings, AddressBook, SessionHistoryRules,
+                                        SettingsStore (XDG paths, same camelCase JSON schema)
     net/                                LanDiscovery (UDP 47825), EndpointParser
     platform/                           AudioPcmConverter (48 kHz stereo conversion/resampling)
   platform/                             Static lib `drishti_platform` (new in this repo):
@@ -206,8 +207,9 @@ ctest --test-dir build --output-on-failure
 - [x] Opt-in host sharing controls, rotating code, route status and timed host consent dialog
 - [x] Viewer display selection, streaming presets, ping quality and copyable diagnostics
 - [x] Encrypted in-session chat in the viewer side panel and host chat window
+- [x] Address book (search, groups, favorites, per-device relay override) and clearable session history
 - [ ] File transfer, clipboard, audio and recording UI
-- [ ] Address book, history, diagnostics, local relay controls, autostart and updater UI
+- [ ] Diagnostics, local relay controls, autostart and updater UI
 
 ### Phase 5 — Packaging, CI, docs, release
 - [x] Capped build helper, relay helper, tarball script, systemd and udev files

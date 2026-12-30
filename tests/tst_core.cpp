@@ -15,7 +15,9 @@
 #include "core/services/host_service.h"
 #include "core/session/handshake.h"
 #include "core/session/secure_session.h"
+#include "core/storage/address_book.h"
 #include "core/storage/app_settings.h"
+#include "core/storage/session_history.h"
 #include "core/storage/settings_store.h"
 #include "core/transport/p2p_negotiator.h"
 #include "core/transport/tcp_transport.h"
@@ -457,6 +459,159 @@ private slots:
         t2->close();
         delete t1;
         delete t2;
+    }
+
+    void addressBookAndSessionHistory()
+    {
+        QCOMPARE(AddressBook::normalizeDeviceIdInput(QStringLiteral(" 123 456 789 ")),
+                 QStringLiteral("123456789"));
+        QCOMPARE(AddressBook::normalizeDeviceIdInput(QStringLiteral("123-456-789")),
+                 QStringLiteral("123456789"));
+        QCOMPARE(AddressBook::normalizeDeviceIdInput(QStringLiteral("12345")), QStringLiteral("12345"));
+        QCOMPARE(AddressBook::canonicalDirectTarget(QStringLiteral("192.168.1.20"), 47821),
+                 QStringLiteral("192.168.1.20:47821"));
+        QCOMPARE(AddressBook::canonicalDirectTarget(QStringLiteral("2001:db8::1"), 47821),
+                 QStringLiteral("[2001:db8::1]:47821"));
+
+        AppSettings settings = AppSettings::createDefault();
+        settings.normalize();
+        settings.relayUrl = QStringLiteral("ws://127.0.0.1:47800");
+
+        AddressBook::recordConnection(settings, QStringLiteral("relay"), QStringLiteral("123456789"),
+                                      QStringLiteral("Aarav-Laptop"), settings.relayUrl);
+        QCOMPARE(settings.savedDevices.size(), 1);
+        SavedDevice *saved = AddressBook::find(settings, QStringLiteral("relay"), QStringLiteral("123456789"));
+        QVERIFY(saved);
+        QCOMPARE(saved->name, QStringLiteral("Aarav-Laptop"));
+        QVERIFY(saved->relayUrl.isEmpty());
+        QVERIFY(AddressBook::relayOverride(settings, QStringLiteral("123-456-789")).isEmpty());
+        QCOMPARE(AddressBook::resolvedRelayUrl(settings, QStringLiteral("123456789")), settings.relayUrl);
+
+        QString editError;
+        QVERIFY2(AddressBook::applyEdit(settings, QStringLiteral("relay"), QStringLiteral("123456789"),
+                                        QStringLiteral("Aarav-Laptop"), QStringLiteral("Office"), true,
+                                        QStringLiteral("ws://relay.example.com/"), &editError),
+                 qPrintable(editError));
+        saved = AddressBook::find(settings, QStringLiteral("relay"), QStringLiteral("123456789"));
+        QVERIFY(saved);
+        QVERIFY(saved->isFavorite);
+        QCOMPARE(saved->group, QStringLiteral("Office"));
+        QCOMPARE(saved->relayUrl, QStringLiteral("ws://relay.example.com"));
+        QCOMPARE(AddressBook::relayOverride(settings, QStringLiteral("123-456-789")),
+                 QStringLiteral("ws://relay.example.com"));
+        QCOMPARE(AddressBook::resolvedRelayUrl(settings, QStringLiteral("123456789")),
+                 QStringLiteral("ws://relay.example.com"));
+
+        // Reconnecting merges with the existing entry and keeps the custom name, group, favorite and relay.
+        AddressBook::recordConnection(settings, QStringLiteral("relay"), QStringLiteral("123456789"),
+                                      QStringLiteral("Ignored-Name"), settings.relayUrl);
+        QCOMPARE(settings.savedDevices.size(), 1);
+        saved = AddressBook::find(settings, QStringLiteral("relay"), QStringLiteral("123456789"));
+        QVERIFY(saved);
+        QCOMPARE(saved->name, QStringLiteral("Aarav-Laptop"));
+        QCOMPARE(saved->group, QStringLiteral("Office"));
+        QVERIFY(saved->isFavorite);
+        QCOMPARE(saved->relayUrl, QStringLiteral("ws://relay.example.com"));
+
+        // A relay URL different from the default is stored as an override.
+        AddressBook::recordConnection(settings, QStringLiteral("relay"), QStringLiteral("222222222"),
+                                      QStringLiteral("Meera-PC"), QStringLiteral("wss://alt.example.com"));
+        QCOMPARE(AddressBook::relayOverride(settings, QStringLiteral("222222222")),
+                 QStringLiteral("wss://alt.example.com"));
+        AddressBook::recordConnection(settings, QStringLiteral("relay"), QStringLiteral("333333333"),
+                                      QStringLiteral("Kabir-PC"), settings.relayUrl);
+        AddressBook::recordConnection(settings, QStringLiteral("direct"), QStringLiteral("192.168.1.20:47821"),
+                                      QStringLiteral("Ananya-PC"), settings.relayUrl);
+        QCOMPARE(settings.savedDevices.size(), 4);
+        const QDateTime now = QDateTime::currentDateTimeUtc();
+        AddressBook::find(settings, QStringLiteral("relay"), QStringLiteral("222222222"))->lastConnectedUtc =
+            now.addSecs(-60);
+        AddressBook::find(settings, QStringLiteral("relay"), QStringLiteral("333333333"))->lastConnectedUtc =
+            now.addSecs(-120);
+        AddressBook::find(settings, QStringLiteral("direct"), QStringLiteral("192.168.1.20:47821"))
+            ->lastConnectedUtc = now.addSecs(-180);
+
+        QCOMPARE(AddressBook::groups(settings), QStringList{QStringLiteral("Office")});
+
+        // Search matches name, target, group, and relay override.
+        QCOMPARE(AddressBook::filtered(settings, QStringLiteral("meera"), AddressBook::allFilter()).size(), 1);
+        QCOMPARE(AddressBook::filtered(settings, QStringLiteral("192.168.1.20"), AddressBook::allFilter()).size(), 1);
+        QCOMPARE(AddressBook::filtered(settings, QStringLiteral("Office"), AddressBook::allFilter()).size(), 1);
+        QCOMPARE(AddressBook::filtered(settings, QStringLiteral("alt.example.com"),
+                                       AddressBook::allFilter()).size(), 1);
+        QCOMPARE(AddressBook::filtered(settings, QStringLiteral("office"), AddressBook::favoritesFilter()).size(), 1);
+        QCOMPARE(AddressBook::filtered(settings, QString(), AddressBook::ungroupedFilter()).size(), 3);
+
+        // Favorites sort first, then named groups, then ungrouped devices.
+        const QList<SavedDevice> filtered = AddressBook::filtered(settings, QString(), AddressBook::allFilter());
+        QCOMPARE(filtered.size(), 4);
+        QCOMPARE(AddressBook::displayNameOf(filtered.first()), QStringLiteral("Aarav-Laptop"));
+        QCOMPARE(AddressBook::modeOf(filtered.at(3)), QStringLiteral("direct"));
+
+        editError.clear();
+        QVERIFY(!AddressBook::applyEdit(settings, QStringLiteral("relay"), QStringLiteral("123456789"),
+                                        QString(65, QLatin1Char('n')), QString(), false, QString(), &editError));
+        QVERIFY(!editError.isEmpty());
+        QVERIFY(!AddressBook::applyEdit(settings, QStringLiteral("relay"), QStringLiteral("123456789"),
+                                        QStringLiteral("Aarav-Laptop"), QString(33, QLatin1Char('g')), false,
+                                        QString(), &editError));
+        QVERIFY(!AddressBook::applyEdit(settings, QStringLiteral("relay"), QStringLiteral("123456789"),
+                                        QStringLiteral("Aarav-Laptop"), QStringLiteral("Office"), false,
+                                        QStringLiteral("ftp://invalid"), &editError));
+        QVERIFY(AddressBook::applyEdit(settings, QStringLiteral("direct"),
+                                       QStringLiteral("192.168.1.20:47821"), QStringLiteral("Ananya-PC"),
+                                       QStringLiteral("Home"), false, QStringLiteral("ftp://ignored"), &editError));
+        QCOMPARE(AddressBook::groups(settings),
+                 (QStringList{QStringLiteral("Home"), QStringLiteral("Office")}));
+
+        QVERIFY(AddressBook::remove(settings, QStringLiteral("relay"), QStringLiteral("333333333")));
+        QCOMPARE(settings.savedDevices.size(), 3);
+        QVERIFY(!AddressBook::remove(settings, QStringLiteral("relay"), QStringLiteral("333333333")));
+
+        SessionHistoryEntry entry;
+        entry.direction = QStringLiteral("incoming");
+        entry.peerName = QStringLiteral("Aarav-Laptop");
+        entry.mode = QStringLiteral("relay");
+        entry.authMode = QStringLiteral("password");
+        entry.outcome = QStringLiteral("completed");
+        entry.durationSeconds = 65;
+        entry.timestampUtc = QDateTime::currentDateTimeUtc();
+        const SessionHistoryView view = SessionHistoryRules::describe(entry);
+        QCOMPARE(view.peerName, QStringLiteral("Aarav-Laptop"));
+        QCOMPARE(view.directionLabel, QStringLiteral("Incoming"));
+        QCOMPARE(view.modeLabel, QStringLiteral("Relay"));
+        QCOMPARE(view.authLabel, QStringLiteral("Password"));
+        QCOMPARE(view.outcomeLabel, QStringLiteral("Completed"));
+        QCOMPARE(view.detailLine, QStringLiteral("Incoming · Relay · Password"));
+        QCOMPARE(view.durationText, QStringLiteral("1m 5s"));
+        QVERIFY(view.incoming);
+        QVERIFY(view.success);
+        QVERIFY(!view.failure);
+
+        entry.outcome = QStringLiteral("rejected");
+        const SessionHistoryView declined = SessionHistoryRules::describe(entry);
+        QCOMPARE(declined.outcomeLabel, QStringLiteral("Declined"));
+        QVERIFY(!declined.success);
+        QVERIFY(declined.failure);
+
+        QCOMPARE(SessionHistoryRules::outcomeLabel(QStringLiteral("connection_closed")),
+                 QStringLiteral("Disconnected"));
+        QCOMPARE(SessionHistoryRules::outcomeLabel(QStringLiteral("auth_failed")),
+                 QStringLiteral("Wrong credentials"));
+        QCOMPARE(SessionHistoryRules::outcomeLabel(QStringLiteral("connection_lost")),
+                 QStringLiteral("Connection lost"));
+        QCOMPARE(SessionHistoryRules::formatDuration(0), QString());
+        QCOMPARE(SessionHistoryRules::formatDuration(59), QStringLiteral("59s"));
+        QCOMPARE(SessionHistoryRules::formatDuration(3600), QStringLiteral("1h"));
+        QCOMPARE(SessionHistoryRules::formatDuration(3661), QStringLiteral("1h 1m"));
+        QCOMPARE(SessionHistoryRules::outcomeForCloseReason(QStringLiteral("disconnect")),
+                 QStringLiteral("completed"));
+        QCOMPARE(SessionHistoryRules::outcomeForCloseReason(QStringLiteral("hosting_stopped")),
+                 QStringLiteral("completed"));
+        QCOMPARE(SessionHistoryRules::outcomeForCloseReason(QStringLiteral("security_error")),
+                 QStringLiteral("security_error"));
+        QCOMPARE(SessionHistoryRules::outcomeForCloseReason(QStringLiteral("connection_lost")),
+                 QStringLiteral("connection_lost"));
     }
 
     void settingsStoreRoundTripAndCorruptBackup()
