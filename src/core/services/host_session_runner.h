@@ -128,7 +128,7 @@ private:
     void applyRemoteText(const QString &text);
     void applyRemoteImage(const QByteArray &png);
     void requestClipboardNow();
-    void startClipboardFileBatch(const QStringList &files);
+    bool startClipboardFileBatch(const QStringList &files);
     QString receiveDirectory() const;
     QString partialDirectory() const;
     bool computeFileSha256(const QString &path, QString &hex) const;

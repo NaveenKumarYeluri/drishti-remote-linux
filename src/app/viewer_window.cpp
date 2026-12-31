@@ -16,6 +16,8 @@
 #include <QDateTime>
 #include <QDialog>
 #include <QEvent>
+#include <QFileInfo>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QImageReader>
 #include <QInputMethodEvent>
@@ -219,6 +221,24 @@ ViewerWindow::ViewerWindow(const ControllerSessionInfo &info, ControllerService 
     m_screen->installEventFilter(this);
     bodyLayout->addWidget(m_screen, 1);
 
+    m_notice = new QFrame(m_screen);
+    m_notice->setObjectName(QStringLiteral("viewerNotice"));
+    m_notice->setAttribute(Qt::WA_TransparentForMouseEvents);
+    auto *noticeLayout = new QHBoxLayout(m_notice);
+    noticeLayout->setContentsMargins(14, 8, 14, 8);
+    m_noticeLabel = new QLabel(m_notice);
+    m_noticeLabel->setObjectName(QStringLiteral("noticeText"));
+    m_noticeLabel->setTextFormat(Qt::PlainText);
+    m_noticeLabel->setWordWrap(true);
+    m_noticeLabel->setMaximumWidth(520);
+    m_noticeLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
+    noticeLayout->addWidget(m_noticeLabel);
+    m_notice->hide();
+    m_noticeTimer = new QTimer(this);
+    m_noticeTimer->setSingleShot(true);
+    m_noticeTimer->setInterval(5000);
+    connect(m_noticeTimer, &QTimer::timeout, m_notice, &QWidget::hide);
+
     m_chatSide = new QWidget(body);
     m_chatSide->setObjectName(QStringLiteral("chatSide"));
     m_chatSide->setFixedWidth(310);
@@ -289,6 +309,21 @@ ViewerWindow::ViewerWindow(const ControllerSessionInfo &info, ControllerService 
             }
             updateChatButton();
         });
+        connect(m_controller, &ControllerService::notice, this, [this](const QString &message) {
+            showNotice(message);
+        });
+        connect(m_controller, &ControllerService::clipboardFilesReceived, this,
+                [this](const QStringList &paths) {
+                    if (paths.size() == 1) {
+                        showNotice(tr("Clipboard file received: %1")
+                                       .arg(QFileInfo(paths.first()).fileName()));
+                    } else {
+                        showNotice(tr("Clipboard files received: %1").arg(paths.size()));
+                    }
+                });
+        if (!m_viewOnly && info.supportsClipboard) {
+            m_controller->requestClipboard();
+        }
     }
 
     auto *statsTimer = new QTimer(this);
@@ -639,6 +674,32 @@ void ViewerWindow::resizeEvent(QResizeEvent *event)
 {
     QDialog::resizeEvent(event);
     refreshImage();
+    positionNotice();
+}
+
+void ViewerWindow::showNotice(const QString &text)
+{
+    if (!m_notice || text.trimmed().isEmpty()) {
+        return;
+    }
+    m_noticeLabel->setText(text);
+    m_notice->adjustSize();
+    positionNotice();
+    m_notice->show();
+    m_notice->raise();
+    m_noticeTimer->start();
+}
+
+void ViewerWindow::positionNotice()
+{
+    if (!m_notice || !m_screen) {
+        return;
+    }
+    const int available = qMax(160, m_screen->width() - 40);
+    m_noticeLabel->setMaximumWidth(qMin(520, available - 28));
+    m_notice->adjustSize();
+    const int x = qMax(0, (m_screen->width() - m_notice->width()) / 2);
+    m_notice->move(x, 14);
 }
 
 void ViewerWindow::changeEvent(QEvent *event)
@@ -743,9 +804,12 @@ QString ViewerWindow::diagnosticsText() const
 
 void ViewerWindow::copyDiagnostics()
 {
-    QGuiApplication::clipboard()->setText(diagnosticsText());
-    QToolTip::showText(m_stats->mapToGlobal(QPoint(0, m_stats->height() + 4)),
-                       tr("Diagnostics copied to clipboard."), m_stats, QRect(), 2500);
+    const QString text = diagnosticsText();
+    QGuiApplication::clipboard()->setText(text);
+    if (m_controller) {
+        m_controller->markLocalClipboardText(text);
+    }
+    showNotice(tr("Diagnostics copied to clipboard."));
 }
 
 void ViewerWindow::toggleChat()
@@ -777,6 +841,7 @@ void ViewerWindow::updateChatVisibility()
     }
     m_chatButton->setChecked(m_chatOpen);
     updateChatButton();
+    positionNotice();
 }
 
 void ViewerWindow::updateChatButton()

@@ -7,6 +7,7 @@
 #include "core/storage/address_book.h"
 #include "core/storage/session_history.h"
 #include "host_chat_dialog.h"
+#include "platform/linux_clipboard.h"
 #include "platform/linux_session.h"
 #include "platform/x11_input_sink.h"
 #include "platform/x11_screen_capture.h"
@@ -134,6 +135,7 @@ MainWindow::MainWindow(QWidget *parent)
     , m_settings(m_store.load())
 {
     Theme::apply(*qApp, m_settings.theme);
+    m_clipboard = new LinuxClipboard(this);
     setWindowTitle(QStringLiteral("Drishti Remote"));
     setWindowIcon(Icons::appIcon());
     resize(1200, 760);
@@ -837,6 +839,7 @@ void MainWindow::setHosting(bool enabled)
     options.enableP2P = false;
     options.forceViewOnly = !m_hostControlAvailable;
     options.input = m_hostControlAvailable ? m_input : nullptr;
+    options.clipboard = m_clipboard;
     options.version = QCoreApplication::applicationVersion();
     options.defaultMaxFps = 10;
     options.screen = m_screen;
@@ -1473,6 +1476,7 @@ void MainWindow::onConnectClicked()
         ? m_settings.effectiveControllerName()
         : m_controllerName->text().trimmed();
     options.enableP2P = false;
+    options.clipboard = m_clipboard;
     m_controller = new ControllerService(options, this);
     connect(m_controller, &ControllerService::connected, this, [this](const ControllerSessionInfo &info) {
         if (m_viewer) {

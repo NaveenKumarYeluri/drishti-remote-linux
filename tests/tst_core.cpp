@@ -894,6 +894,7 @@ private slots:
         QVERIFY(host.securityCode().size() == 9);
 
         FakeClipboard controllerClipboard;
+        controllerClipboard.setTextExternal(QStringLiteral("controller clipboard before connect"));
         ControllerOptions controllerOptions;
         controllerOptions.controllerName = QStringLiteral("Aarav-Laptop");
         controllerOptions.enableP2P = false;
@@ -978,6 +979,15 @@ private slots:
         // Clipboard host -> controller (poll interval ~700 ms) and controller -> host.
         QTRY_VERIFY_WITH_TIMEOUT(clippedSpy.count() > 0, 4000);
         QCOMPARE(controllerClipboard.text(), QStringLiteral("host clipboard initial"));
+        // Connecting snapshots the local clipboard so it does not overwrite the host's clipboard.
+        QTest::qWait(1100);
+        QCOMPARE(controllerClipboard.text(), QStringLiteral("host clipboard initial"));
+        QCOMPARE(clipboard.text(), QStringLiteral("host clipboard initial"));
+        // Locally generated clipboard text (such as copied diagnostics) can be marked as seen.
+        controllerClipboard.setTextExternal(QStringLiteral("Aarav diagnostics"));
+        controller.markLocalClipboardText(QStringLiteral("Aarav diagnostics"));
+        QTest::qWait(1000);
+        QCOMPARE(clipboard.text(), QStringLiteral("host clipboard initial"));
         controllerClipboard.setTextExternal(QStringLiteral("from controller"));
         QTRY_COMPARE_WITH_TIMEOUT(clipboard.text(), QStringLiteral("from controller"), 4000);
 
@@ -1005,6 +1015,7 @@ private slots:
         }
         QSignalSpy offerSpy(&controller, &ControllerService::hostFileOfferReceived);
         QSignalSpy controllerReceivedSpy(&controller, &ControllerService::fileReceived);
+        QSignalSpy hostSendDoneSpy(&host, &HostService::sessionHostFileSendFinished);
         QVERIFY2(host.sendFile(sessionId, hostFilePath, &fileError), qPrintable(fileError));
         QTRY_COMPARE_WITH_TIMEOUT(offerSpy.count(), 1, 3000);
         const auto offer = qvariant_cast<HostFileOffer>(offerSpy.at(0).at(0));
@@ -1014,6 +1025,58 @@ private slots:
         const QString cPath = controllerReceivedSpy.at(0).at(0).toString();
         QVERIFY(QFile::exists(cPath));
         QCOMPARE(QFileInfo(cPath).size(), 90000);
+        QTRY_VERIFY_WITH_TIMEOUT(hostSendDoneSpy.count() >= 1, 3000);
+
+        // Host -> controller clipboard file batch is accepted automatically and applied to the clipboard.
+        const QString hostClip1 = tempDir.filePath(QStringLiteral("Lakshmi-notes.txt"));
+        const QString hostClip2 = tempDir.filePath(QStringLiteral("Rohan-list.txt"));
+        {
+            QFile f1(hostClip1);
+            QVERIFY(f1.open(QIODevice::WriteOnly));
+            f1.write(QByteArray(1200, 'a'));
+            QFile f2(hostClip2);
+            QVERIFY(f2.open(QIODevice::WriteOnly));
+            f2.write(QByteArray(2400, 'b'));
+        }
+        clipboard.m_text.clear();
+        clipboard.m_png.clear();
+        clipboard.m_files = {hostClip1, hostClip2};
+        QSignalSpy clipboardFilesSpy(&controller, &ControllerService::clipboardFilesReceived);
+        const int controllerFilesBefore = controllerReceivedSpy.count();
+        QTRY_COMPARE_WITH_TIMEOUT(clipboardFilesSpy.count(), 1, 7000);
+        const QStringList clipFiles = clipboardFilesSpy.at(0).at(0).toStringList();
+        QCOMPARE(clipFiles.size(), 2);
+        QCOMPARE(QFileInfo(clipFiles.at(0)).fileName(), QStringLiteral("Lakshmi-notes.txt"));
+        QCOMPARE(QFileInfo(clipFiles.at(1)).fileName(), QStringLiteral("Rohan-list.txt"));
+        QCOMPARE(QFileInfo(clipFiles.at(0)).size(), 1200);
+        QCOMPARE(QFileInfo(clipFiles.at(1)).size(), 2400);
+        QCOMPARE(controllerClipboard.files(), clipFiles);
+        QCOMPARE(controllerReceivedSpy.count(), controllerFilesBefore);
+        QTRY_VERIFY_WITH_TIMEOUT(hostSendDoneSpy.count() >= 2, 3000);
+
+        // Controller -> host clipboard file batch uses the same protocol and updates the host clipboard.
+        const QString controllerClip1 = tempDir.filePath(QStringLiteral("Chitra-draft.txt"));
+        const QString controllerClip2 = tempDir.filePath(QStringLiteral("Dhruv-budget.txt"));
+        {
+            QFile f1(controllerClip1);
+            QVERIFY(f1.open(QIODevice::WriteOnly));
+            f1.write(QByteArray(1500, 'c'));
+            QFile f2(controllerClip2);
+            QVERIFY(f2.open(QIODevice::WriteOnly));
+            f2.write(QByteArray(3100, 'd'));
+        }
+        controllerClipboard.m_text.clear();
+        controllerClipboard.m_png.clear();
+        controllerClipboard.m_files = {controllerClip1, controllerClip2};
+        const int hostFilesBefore = fileReceivedSpy.count();
+        const QStringList expectedHostClip = {
+            QDir(hostOptions.receivedFilesDirectory).filePath(QStringLiteral("Chitra-draft.txt")),
+            QDir(hostOptions.receivedFilesDirectory).filePath(QStringLiteral("Dhruv-budget.txt")),
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(clipboard.files(), expectedHostClip, 7000);
+        QCOMPARE(QFileInfo(expectedHostClip.at(0)).size(), 1500);
+        QCOMPARE(QFileInfo(expectedHostClip.at(1)).size(), 3100);
+        QCOMPARE(fileReceivedSpy.count(), hostFilesBefore);
 
         controller.disconnectFromHost();
         QTRY_COMPARE_WITH_TIMEOUT(sessionAdded.count(), 1, 1000);

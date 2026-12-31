@@ -26,6 +26,11 @@ QString sha256Hex(const QByteArray &data)
     return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
 }
 
+QString filesSignature(const QStringList &files)
+{
+    return QStringLiteral("f:") + sha256Hex(files.join(QLatin1Char('\n')).toUtf8());
+}
+
 bool isValidDeviceId(const QString &deviceId)
 {
     if (deviceId.size() != 9) {
@@ -252,7 +257,10 @@ void ControllerService::cleanupTransport()
         m_outgoing.file->close();
     }
     m_outgoing = OutgoingFile {};
+    m_clipboardFileQueue.clear();
+    m_clipboardFileGroup.clear();
     m_hostOffers.clear();
+    m_hostClipboardGroups.clear();
     if (m_session) {
         m_session->disconnect(this);
         m_session.reset();
@@ -370,6 +378,9 @@ void ControllerService::handleControl(const ControlMessage &message)
         m_info.supportsFileTransfer = message.supportsFileTransfer;
         m_info.supportsAudio = message.supportsAudio;
         m_supportsClipboard = message.supportsClipboard;
+        if (!m_info.viewOnly && m_supportsClipboard && m_options.clipboard) {
+            snapshotLocalClipboard();
+        }
         if (m_requestedViewOnly) {
             ControlMessage stream;
             stream.type = QString::fromLatin1(ControlTypes::kSetStream);
@@ -397,8 +408,10 @@ void ControllerService::handleControl(const ControlMessage &message)
         return;
     }
     if (type == QLatin1String(ControlTypes::kClipboard)) {
-        applyRemoteText(message.textValue);
-        emit clipboardTextReceived(message.textValue);
+        if (m_info.supportsClipboard && !m_info.viewOnly) {
+            applyRemoteText(message.textValue);
+            emit clipboardTextReceived(message.textValue);
+        }
         return;
     }
     if (type == QLatin1String(ControlTypes::kNotice)) {
@@ -588,9 +601,49 @@ void ControllerService::applyRemoteImage(const QByteArray &png)
     }
 }
 
+void ControllerService::applyRemoteFiles(const QStringList &paths)
+{
+    if (paths.isEmpty()) {
+        return;
+    }
+    m_lastClipSignature = filesSignature(paths);
+    if (m_options.clipboard) {
+        m_options.clipboard->setFiles(paths);
+    }
+}
+
+void ControllerService::snapshotLocalClipboard()
+{
+    if (!m_options.clipboard) {
+        return;
+    }
+    const QStringList files = m_options.clipboard->files();
+    if (!files.isEmpty()) {
+        m_lastClipSignature = filesSignature(files);
+        return;
+    }
+    const QByteArray png = m_options.clipboard->imagePng();
+    if (!png.isEmpty() && ClipboardRules::isValidImage(png)) {
+        m_lastClipSignature = QStringLiteral("i:") + sha256Hex(png);
+        return;
+    }
+    const QString text = m_options.clipboard->text();
+    if (!text.isEmpty() && text.size() <= 1024 * 1024) {
+        m_lastClipSignature = QStringLiteral("t:") + sha256Hex(text.toUtf8());
+    }
+}
+
+void ControllerService::markLocalClipboardText(const QString &text)
+{
+    if (text.isEmpty() || text.size() > 1024 * 1024) {
+        return;
+    }
+    m_lastClipSignature = QStringLiteral("t:") + sha256Hex(text.toUtf8());
+}
+
 void ControllerService::pollClipboardNow()
 {
-    if (m_requestedViewOnly || !m_session || !m_supportsClipboard || !m_options.clipboard) {
+    if (m_requestedViewOnly || m_info.viewOnly || !m_session || !m_supportsClipboard || !m_options.clipboard) {
         return;
     }
     const QStringList files = m_options.clipboard->files();
@@ -601,10 +654,23 @@ void ControllerService::pollClipboardNow()
                 return;
             }
         }
-        const QString signature = QStringLiteral("f:") + sha256Hex(files.join(QLatin1Char('\n')).toUtf8());
-        if (signature != m_lastClipSignature) {
-            m_lastClipSignature = signature;
-            emit notice(QStringLiteral("Copied files can only be transferred from the host."));
+        const QString signature = filesSignature(files);
+        if (signature == m_lastClipSignature) {
+            return;
+        }
+        if (m_outgoing.active || !m_clipboardFileQueue.isEmpty()) {
+            // Retry on the next poll once the current file transfer finishes.
+            return;
+        }
+        m_lastClipSignature = signature;
+        if (!m_info.supportsFileTransfer) {
+            emit notice(QStringLiteral("Clipboard files were not sent: file transfer is unavailable."));
+            return;
+        }
+        QString error;
+        if (!sendClipboardFiles(files, &error)) {
+            emit notice(error.isEmpty() ? QStringLiteral("Clipboard files could not be sent.")
+                                        : QStringLiteral("Clipboard files were not sent: %1").arg(error));
         }
         return;
     }
@@ -613,9 +679,7 @@ void ControllerService::pollClipboardNow()
         const QString signature = QStringLiteral("i:") + sha256Hex(png);
         if (signature != m_lastClipSignature) {
             m_lastClipSignature = signature;
-            if (m_session->sendClipboardImage(png)) {
-                emit notice(QStringLiteral("Clipboard image sent."));
-            }
+            m_session->sendClipboardImage(png);
         }
         return;
     }
@@ -713,12 +777,102 @@ bool ControllerService::sendFile(const QString &filePath, QString *error)
         }
         return false;
     }
-    if (m_outgoing.active) {
+    if (m_outgoing.active || !m_clipboardFileQueue.isEmpty()) {
         if (error) {
             *error = QStringLiteral("Another file transfer is already active.");
         }
         return false;
     }
+    return sendFileInternal(filePath, QString(), false, error);
+}
+
+bool ControllerService::sendClipboardFiles(const QStringList &files, QString *error)
+{
+    if (m_info.viewOnly) {
+        if (error) {
+            *error = QStringLiteral("File transfer is disabled in view-only sessions.");
+        }
+        return false;
+    }
+    if (!m_session || m_session->isClosed()) {
+        if (error) {
+            *error = QStringLiteral("The session is closed.");
+        }
+        return false;
+    }
+    if (m_outgoing.active || !m_clipboardFileQueue.isEmpty()) {
+        if (error) {
+            *error = QStringLiteral("Another file transfer is already active.");
+        }
+        return false;
+    }
+    if (files.isEmpty() || files.size() > ClipboardRules::kMaxFiles) {
+        if (error) {
+            *error = QStringLiteral("Clipboard sync supports at most %1 files at a time.")
+                         .arg(ClipboardRules::kMaxFiles);
+        }
+        return false;
+    }
+    QStringList valid;
+    qint64 total = 0;
+    for (const QString &path : files) {
+        const QFileInfo info(path);
+        if (!info.exists() || !info.isFile()) {
+            continue;
+        }
+        if (info.size() > ClipboardRules::kMaxFileBytes) {
+            if (error) {
+                *error = QStringLiteral("Clipboard files are limited to %1 MiB each.")
+                             .arg(ClipboardRules::kMaxFileBytes / (1024 * 1024));
+            }
+            return false;
+        }
+        total += info.size();
+        if (total > ClipboardRules::kMaxFilesTotalBytes) {
+            if (error) {
+                *error = QStringLiteral("Clipboard files are limited to %1 MiB in total.")
+                             .arg(ClipboardRules::kMaxFilesTotalBytes / (1024 * 1024));
+            }
+            return false;
+        }
+        valid.append(path);
+    }
+    if (valid.isEmpty()) {
+        if (error) {
+            *error = QStringLiteral("The clipboard files are no longer available.");
+        }
+        return false;
+    }
+    m_clipboardFileGroup = newGuid();
+    m_clipboardFileQueue = valid;
+    if (!startNextClipboardFile(error)) {
+        m_clipboardFileQueue.clear();
+        m_clipboardFileGroup.clear();
+        return false;
+    }
+    return true;
+}
+
+bool ControllerService::startNextClipboardFile(QString *error)
+{
+    if (m_clipboardFileQueue.isEmpty()) {
+        m_clipboardFileGroup.clear();
+        return true;
+    }
+    const QString path = m_clipboardFileQueue.takeFirst();
+    const bool last = m_clipboardFileQueue.isEmpty();
+    if (!sendFileInternal(path, m_clipboardFileGroup, last, error)) {
+        m_clipboardFileQueue.clear();
+        m_clipboardFileGroup.clear();
+        return false;
+    }
+    return true;
+}
+
+bool ControllerService::sendFileInternal(const QString &filePath, const QString &clipboardGroup,
+                                         bool clipboardLast, QString *error)
+{
+    const bool clipboardBatch = !clipboardGroup.isEmpty();
     const QFileInfo info(filePath);
     if (!info.exists() || !info.isFile()) {
         if (error) {
@@ -726,9 +880,13 @@ bool ControllerService::sendFile(const QString &filePath, QString *error)
         }
         return false;
     }
-    if (info.size() > FileTransferRules::kMaxFileSize) {
+    const qint64 maxSize = clipboardBatch ? ClipboardRules::kMaxFileBytes : FileTransferRules::kMaxFileSize;
+    if (info.size() > maxSize) {
         if (error) {
-            *error = QStringLiteral("File exceeds the 2 GiB transfer limit.");
+            *error = clipboardBatch
+                ? QStringLiteral("Clipboard files are limited to %1 MiB each.")
+                      .arg(ClipboardRules::kMaxFileBytes / (1024 * 1024))
+                : QStringLiteral("File exceeds the 2 GiB transfer limit.");
         }
         return false;
     }
@@ -752,24 +910,38 @@ bool ControllerService::sendFile(const QString &filePath, QString *error)
     }
     file->seek(0);
 
-    m_outgoing = OutgoingFile {};
-    m_outgoing.active = true;
-    m_outgoing.transferId = newGuid();
-    m_outgoing.transferIdWire = guidToWireBytes(m_outgoing.transferId);
-    m_outgoing.fileName = info.fileName();
-    m_outgoing.fileSize = info.size();
-    m_outgoing.file = std::move(file);
+    OutgoingFile outgoing;
+    outgoing.active = true;
+    outgoing.clipboardBatch = clipboardBatch;
+    outgoing.clipboardGroup = clipboardGroup;
+    outgoing.clipboardLast = clipboardLast;
+    outgoing.transferId = newGuid();
+    outgoing.transferIdWire = guidToWireBytes(outgoing.transferId);
+    outgoing.fileName = info.fileName();
+    outgoing.fileSize = info.size();
+    outgoing.file = std::move(file);
 
     ControlMessage msg;
     msg.type = QString::fromLatin1(ControlTypes::kFileStart);
-    msg.transferId = m_outgoing.transferId;
-    msg.fileName = m_outgoing.fileName;
-    msg.fileSize = m_outgoing.fileSize;
+    msg.transferId = outgoing.transferId;
+    msg.fileName = outgoing.fileName;
+    msg.fileSize = outgoing.fileSize;
     msg.resumeKey = QString::fromLatin1(hash.result().toHex());
+    if (clipboardBatch) {
+        msg.clipboardGroup = clipboardGroup;
+        msg.clipboardLast = clipboardLast;
+    }
     if (!sendControl(msg)) {
-        clearOutgoing(QStringLiteral("The connection was lost."), false);
+        const QString message = QStringLiteral("The connection was lost.");
+        if (error) {
+            *error = message;
+        }
+        if (!clipboardBatch) {
+            emit fileSendFinished(outgoing.fileName, false, message);
+        }
         return false;
     }
+    m_outgoing = std::move(outgoing);
     return true;
 }
 
@@ -796,7 +968,9 @@ void ControllerService::onOutgoingTick()
             return;
         }
         m_outgoing.offset += data.size();
-        emit fileProgress(m_outgoing.transferId, m_outgoing.offset, m_outgoing.fileSize);
+        if (!m_outgoing.clipboardBatch) {
+            emit fileProgress(m_outgoing.transferId, m_outgoing.offset, m_outgoing.fileSize);
+        }
     }
     if (m_outgoing.offset >= m_outgoing.fileSize) {
         m_outgoingTimer->stop();
@@ -816,11 +990,27 @@ void ControllerService::clearOutgoing(const QString &message, bool ok)
         return;
     }
     const QString name = m_outgoing.fileName;
+    const bool clipboardBatch = m_outgoing.clipboardBatch;
     if (m_outgoing.file && m_outgoing.file->isOpen()) {
         m_outgoing.file->close();
     }
     m_outgoingTimer->stop();
     m_outgoing = OutgoingFile {};
+    if (clipboardBatch) {
+        if (ok) {
+            QString error;
+            if (!startNextClipboardFile(&error)) {
+                emit notice(error.isEmpty() ? QStringLiteral("Clipboard files could not be sent.")
+                                            : QStringLiteral("Clipboard files were not sent: %1").arg(error));
+            }
+        } else {
+            m_clipboardFileQueue.clear();
+            m_clipboardFileGroup.clear();
+            emit notice(message.isEmpty() ? QStringLiteral("Clipboard files were not sent.")
+                                          : QStringLiteral("Clipboard files were not sent: %1").arg(message));
+        }
+        return;
+    }
     emit fileSendFinished(name, ok, message);
 }
 
@@ -837,7 +1027,59 @@ QString ControllerService::receiveDirectory() const
 
 QString ControllerService::partialDirectory() const
 {
-    return QDir(receiveDirectory()).filePath(QStringLiteral(".drish-partials"));
+    return QDir(receiveDirectory()).filePath(QStringLiteral(".drishti-partials"));
+}
+
+bool ControllerService::startIncomingHostFile(const HostFileOffer &offer, bool clipboardBatch,
+                                              bool clipboardLast, const QString &clipboardGroup,
+                                              QString *error)
+{
+    if (m_incoming.active) {
+        if (error) {
+            *error = QStringLiteral("Another file transfer is already active.");
+        }
+        return false;
+    }
+    const QString receiveDir = receiveDirectory();
+    if (!QDir().mkpath(receiveDir)) {
+        if (error) {
+            *error = QStringLiteral("Could not create the receive folder.");
+        }
+        return false;
+    }
+    IncomingHostFile incoming;
+    incoming.active = true;
+    incoming.transferId = offer.transferId;
+    incoming.fileName = offer.fileName;
+    incoming.expectedSize = offer.fileSize;
+    incoming.clipboardBatch = clipboardBatch;
+    incoming.clipboardGroup = clipboardGroup;
+    incoming.clipboardLast = clipboardLast;
+    incoming.file = std::make_unique<QFile>();
+    const QString partialDir = partialDirectory();
+    QDir().mkpath(partialDir);
+    incoming.resumeKey = sha256Hex(offer.fileName.toUtf8() + QByteArray::number(offer.fileSize));
+    incoming.partialPath = QDir(partialDir).filePath(incoming.resumeKey + QStringLiteral(".part"));
+    incoming.file->setFileName(incoming.partialPath);
+    if (!incoming.file->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (error) {
+            *error = QStringLiteral("Could not create the partial file.");
+        }
+        return false;
+    }
+    m_incoming = std::move(incoming);
+    ControlMessage acceptMsg;
+    acceptMsg.type = QString::fromLatin1(ControlTypes::kHostFileAccept);
+    acceptMsg.transferId = m_incoming.transferId;
+    acceptMsg.resumeOffset = 0;
+    if (!sendControl(acceptMsg)) {
+        clearIncoming();
+        if (error) {
+            *error = QStringLiteral("The connection was lost.");
+        }
+        return false;
+    }
+    return true;
 }
 
 bool ControllerService::isHex64(const QString &value)
@@ -883,6 +1125,48 @@ void ControllerService::handleHostFileStart(const ControlMessage &message)
         reject.transferId = message.transferId;
         reject.message = QStringLiteral("The host offered an invalid file.");
         sendControl(reject);
+        return;
+    }
+    if (!message.clipboardGroup.trimmed().isEmpty()) {
+        const QString group = canonicalGuid(message.clipboardGroup);
+        QString error;
+        if (group.isEmpty()) {
+            error = QStringLiteral("The clipboard file group is not valid.");
+        } else if (message.fileSize > ClipboardRules::kMaxFileBytes) {
+            error = QStringLiteral("Clipboard sync skips files larger than %1 MiB.")
+                        .arg(ClipboardRules::kMaxFileBytes / (1024 * 1024));
+        } else {
+            const HostClipboardGroup batch = m_hostClipboardGroups.value(group);
+            if (batch.paths.size() + 1 > ClipboardRules::kMaxFiles) {
+                error = QStringLiteral("Clipboard sync supports at most %1 files at a time.")
+                            .arg(ClipboardRules::kMaxFiles);
+            } else if (batch.totalBytes + message.fileSize > ClipboardRules::kMaxFilesTotalBytes) {
+                error = QStringLiteral("Clipboard sync skips more than %1 MiB of files at a time.")
+                            .arg(ClipboardRules::kMaxFilesTotalBytes / (1024 * 1024));
+            } else if (m_incoming.active || !m_hostOffers.isEmpty()) {
+                error = QStringLiteral("Another file transfer is in progress.");
+            }
+        }
+        if (!error.isEmpty()) {
+            ControlMessage reject;
+            reject.type = QString::fromLatin1(ControlTypes::kHostFileReject);
+            reject.transferId = message.transferId;
+            reject.message = error;
+            sendControl(reject);
+            return;
+        }
+        HostFileOffer offer;
+        offer.transferId = transferId;
+        offer.fileName = fileName;
+        offer.fileSize = message.fileSize;
+        // Clipboard file batches are accepted automatically after the limits above are checked.
+        if (!startIncomingHostFile(offer, true, message.clipboardLast, group, &error) && !error.isEmpty()) {
+            ControlMessage reject;
+            reject.type = QString::fromLatin1(ControlTypes::kHostFileReject);
+            reject.transferId = message.transferId;
+            reject.message = error;
+            sendControl(reject);
+        }
         return;
     }
     PendingHostOffer pending;
@@ -982,49 +1266,7 @@ bool ControllerService::respondToHostFileOffer(const QString &transferId, bool a
         emit hostFileOffersChanged();
         return true;
     }
-    if (m_incoming.active) {
-        if (error) {
-            *error = QStringLiteral("Another file transfer is already active.");
-        }
-        emit hostFileOffersChanged();
-        return false;
-    }
-    const QString receiveDir = receiveDirectory();
-    if (!QDir().mkpath(receiveDir)) {
-        if (error) {
-            *error = QStringLiteral("Could not create the receive folder.");
-        }
-        emit hostFileOffersChanged();
-        return false;
-    }
-    IncomingHostFile incoming;
-    incoming.active = true;
-    incoming.transferId = offer.transferId;
-    incoming.fileName = offer.fileName;
-    incoming.expectedSize = offer.fileSize;
-    incoming.file = std::make_unique<QFile>();
-    const QString partialDir = QDir(receiveDir).filePath(QStringLiteral(".drish-partials"));
-    QDir().mkpath(partialDir);
-    incoming.resumeKey = sha256Hex(offer.fileName.toUtf8() + QByteArray::number(offer.fileSize));
-    incoming.partialPath = QDir(partialDir).filePath(incoming.resumeKey + QStringLiteral(".part"));
-    incoming.file->setFileName(incoming.partialPath);
-    if (!incoming.file->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        if (error) {
-            *error = QStringLiteral("Could not create the partial file.");
-        }
-        emit hostFileOffersChanged();
-        return false;
-    }
-    m_incoming = std::move(incoming);
-    ControlMessage acceptMsg;
-    acceptMsg.type = QString::fromLatin1(ControlTypes::kHostFileAccept);
-    acceptMsg.transferId = m_incoming.transferId;
-    acceptMsg.resumeOffset = 0;
-    if (!sendControl(acceptMsg)) {
-        clearIncoming();
-        if (error) {
-            *error = QStringLiteral("The connection was lost.");
-        }
+    if (!startIncomingHostFile(offer, false, false, QString(), error)) {
         emit hostFileOffersChanged();
         return false;
     }
@@ -1057,7 +1299,9 @@ void ControllerService::handleFileChunk(const FileChunkPacket &chunk)
         return;
     }
     m_incoming.bytesWritten += chunk.data.size();
-    emit fileProgress(m_incoming.transferId, m_incoming.bytesWritten, m_incoming.expectedSize);
+    if (!m_incoming.clipboardBatch) {
+        emit fileProgress(m_incoming.transferId, m_incoming.bytesWritten, m_incoming.expectedSize);
+    }
 }
 
 void ControllerService::handleHostFileComplete(const ControlMessage &message)
@@ -1082,13 +1326,33 @@ void ControllerService::handleHostFileComplete(const ControlMessage &message)
         return;
     }
     const QString transferId = m_incoming.transferId;
+    const bool clipboardBatch = m_incoming.clipboardBatch;
+    const bool clipboardLast = m_incoming.clipboardLast;
+    const QString clipboardGroup = m_incoming.clipboardGroup;
+    QStringList clipboardFiles;
+    if (clipboardBatch) {
+        HostClipboardGroup &batch = m_hostClipboardGroups[clipboardGroup];
+        batch.paths.append(finalPath);
+        batch.totalBytes += m_incoming.expectedSize;
+        if (clipboardLast) {
+            clipboardFiles = batch.paths;
+            m_hostClipboardGroups.remove(clipboardGroup);
+        }
+    }
     m_incoming = IncomingHostFile {};
     ControlMessage done;
     done.type = QString::fromLatin1(ControlTypes::kHostFileDone);
     done.transferId = transferId;
     done.fileName = QFileInfo(finalPath).fileName();
     sendControl(done);
-    emit fileReceived(finalPath);
+    if (clipboardBatch) {
+        if (!clipboardFiles.isEmpty()) {
+            applyRemoteFiles(clipboardFiles);
+            emit clipboardFilesReceived(clipboardFiles);
+        }
+    } else {
+        emit fileReceived(finalPath);
+    }
 }
 
 void ControllerService::handleHostFileCancel(const ControlMessage &message)
@@ -1103,6 +1367,9 @@ void ControllerService::clearIncoming()
 {
     if (!m_incoming.active) {
         return;
+    }
+    if (m_incoming.clipboardBatch && !m_incoming.clipboardGroup.isEmpty()) {
+        m_hostClipboardGroups.remove(m_incoming.clipboardGroup);
     }
     if (m_incoming.file && m_incoming.file->isOpen()) {
         m_incoming.file->close();

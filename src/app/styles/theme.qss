@@ -417,6 +417,18 @@ QPushButton#statsChip:hover {
     background-color: @surfaceAltHover@;
 }
 
+QFrame#viewerNotice {
+    background-color: @accentSoft@;
+    border: 1px solid @accent@;
+    border-radius: 10px;
+}
+
+QLabel#noticeText {
+    background: transparent;
+    color: @accentText@;
+    font-size: 13px;
+}
+
 /* ---------- Chat ---------- */
 QDialog#hostChat, QDialog#editDeviceDialog {
     background-color: @appBackground@;

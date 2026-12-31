@@ -68,12 +68,17 @@ public:
     void requestClipboard();
     bool sendClipboardText(const QString &text);
     bool sendClipboardImage(const QByteArray &png);
+    /// Records locally generated text (for example copied diagnostics) as already seen so the
+    /// clipboard poller does not forward it to the host.
+    void markLocalClipboardText(const QString &text);
 
     // Chat (available in view-only sessions)
     bool sendChat(const QString &raw, QString *error = nullptr);
 
     // File transfer controller -> host
     bool sendFile(const QString &filePath, QString *error = nullptr);
+    /// Sends copied files to the host clipboard as one clipboard batch.
+    bool sendClipboardFiles(const QStringList &files, QString *error = nullptr);
 
     // Host file offers (host -> controller)
     QList<HostFileOffer> pendingHostFileOffers() const;
@@ -122,9 +127,19 @@ private:
         std::unique_ptr<QFile> file;
         QString partialPath;
         QString finalPath;
+        bool clipboardBatch = false;
+        QString clipboardGroup;
+        bool clipboardLast = false;
+    };
+    struct HostClipboardGroup {
+        qint64 totalBytes = 0;
+        QStringList paths;
     };
     struct OutgoingFile {
         bool active = false;
+        bool clipboardBatch = false;
+        QString clipboardGroup;
+        bool clipboardLast = false;
         QString transferId;
         QByteArray transferIdWire;
         QString fileName;
@@ -143,12 +158,19 @@ private:
     void handleHostFileStart(const ControlMessage &message);
     void handleHostFileComplete(const ControlMessage &message);
     void handleHostFileCancel(const ControlMessage &message);
+    bool startIncomingHostFile(const HostFileOffer &offer, bool clipboardBatch, bool clipboardLast,
+                               const QString &clipboardGroup, QString *error);
+    bool sendFileInternal(const QString &filePath, const QString &clipboardGroup, bool clipboardLast,
+                          QString *error);
+    bool startNextClipboardFile(QString *error);
     void handleFileChunk(const FileChunkPacket &chunk);
     void finishHostOffer(const QString &transferId, bool accepted, const QString &message);
     void clearOutgoing(const QString &message, bool ok);
     void clearIncoming();
     void applyRemoteText(const QString &text);
     void applyRemoteImage(const QByteArray &png);
+    void applyRemoteFiles(const QStringList &paths);
+    void snapshotLocalClipboard();
     void pollClipboardNow();
     QString receiveDirectory() const;
     QString partialDirectory() const;
@@ -171,8 +193,11 @@ private:
     bool m_supportsClipboard = false;
     QString m_lastClipSignature;
     QList<PendingHostOffer> m_hostOffers;
+    QHash<QString, HostClipboardGroup> m_hostClipboardGroups;
     IncomingHostFile m_incoming;
     OutgoingFile m_outgoing;
+    QStringList m_clipboardFileQueue;
+    QString m_clipboardFileGroup;
 };
 
 } // namespace drishti

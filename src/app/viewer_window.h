@@ -10,6 +10,7 @@
 
 class QComboBox;
 class QEvent;
+class QFrame;
 class QKeyEvent;
 class QLabel;
 class QPushButton;
@@ -52,6 +53,8 @@ private:
     void selectDisplay(int comboIndex);
     void applyStreamPreset(int comboIndex);
     void copyDiagnostics();
+    void showNotice(const QString &text);
+    void positionNotice();
     void toggleChat();
     void updateChatVisibility();
     void updateChatButton();
@@ -86,6 +89,9 @@ private:
     int m_wheelRemainder = 0;
     bool m_swallowEscapeRelease = false;
     QLabel *m_screen = nullptr;
+    QFrame *m_notice = nullptr;
+    QLabel *m_noticeLabel = nullptr;
+    QTimer *m_noticeTimer = nullptr;
     QImage m_image;
     QFutureWatcher<QImage> m_decoder;
     QByteArray m_pendingFrame;

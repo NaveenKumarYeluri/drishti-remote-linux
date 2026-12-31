@@ -292,8 +292,13 @@ void HostSessionRunner::onClipboardPoll()
         if (signature == m_lastClipSignature) {
             return;
         }
-        m_lastClipSignature = signature;
-        startClipboardFileBatch(files);
+        if (m_outgoing.active || !m_batchQueue.isEmpty()) {
+            // Retry once the current transfer finishes.
+            return;
+        }
+        if (startClipboardFileBatch(files)) {
+            m_lastClipSignature = signature;
+        }
         return;
     }
     const QByteArray png = clipboard->imagePng();
@@ -347,14 +352,15 @@ QStringList HostSessionRunner::validClipboardFiles(const QStringList &files) con
     return valid;
 }
 
-void HostSessionRunner::startClipboardFileBatch(const QStringList &files)
+bool HostSessionRunner::startClipboardFileBatch(const QStringList &files)
 {
     if (files.isEmpty() || m_context.viewOnly || m_outgoing.active || !m_batchQueue.isEmpty()) {
-        return;
+        return false;
     }
     m_batchQueue = files;
     m_batchGroup = newGuid();
     startNextBatchFile();
+    return true;
 }
 
 void HostSessionRunner::startNextBatchFile()
@@ -620,8 +626,9 @@ void HostSessionRunner::requestClipboardNow()
     }
     const QStringList files = validClipboardFiles(m_options.clipboard->files());
     if (!files.isEmpty()) {
-        m_lastClipSignature = filesSignature(files);
-        startClipboardFileBatch(files);
+        if (startClipboardFileBatch(files)) {
+            m_lastClipSignature = filesSignature(files);
+        }
         return;
     }
     const QByteArray png = m_options.clipboard->imagePng();
@@ -988,8 +995,10 @@ void HostSessionRunner::handleFileChunk(const FileChunkPacket &chunk)
         return;
     }
     m_incoming.bytesWritten += chunk.data.size();
-    emit fileProgress(m_context.sessionId, m_incoming.transferId, m_incoming.bytesWritten,
-                      m_incoming.expectedSize);
+    if (!m_incoming.clipboardBatch) {
+        emit fileProgress(m_context.sessionId, m_incoming.transferId, m_incoming.bytesWritten,
+                          m_incoming.expectedSize);
+    }
 }
 
 void HostSessionRunner::handleFileComplete(const ControlMessage &msg)
@@ -1030,9 +1039,11 @@ void HostSessionRunner::handleFileComplete(const ControlMessage &msg)
     if (m_session) {
         m_session->sendControl(done);
     }
-    emit fileProgress(m_context.sessionId, m_incoming.transferId, m_incoming.bytesWritten,
-                      m_incoming.expectedSize);
-    emit fileReceived(m_context.sessionId, finalPath);
+    if (!m_incoming.clipboardBatch) {
+        emit fileProgress(m_context.sessionId, m_incoming.transferId, m_incoming.bytesWritten,
+                          m_incoming.expectedSize);
+        emit fileReceived(m_context.sessionId, finalPath);
+    }
 
     if (m_incoming.clipboardBatch) {
         m_clipboardBatchSaved.append(finalPath);

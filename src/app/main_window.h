@@ -27,6 +27,7 @@ class ControllerService;
 class ConsentPrompt;
 class HostChatDialog;
 class HostService;
+class LinuxClipboard;
 class ViewerWindow;
 class X11InputSink;
 class X11ScreenCapture;
@@ -90,6 +91,7 @@ private:
     QCheckBox *m_acceptConnections = nullptr;
     QPushButton *m_copyCode = nullptr;
     HostService *m_host = nullptr;
+    LinuxClipboard *m_clipboard = nullptr;
     X11ScreenCapture *m_screen = nullptr;
     X11InputSink *m_input = nullptr;
     bool m_hostControlAvailable = false;
