@@ -152,6 +152,19 @@ QPainterPath glyphPath(Icons::Name name)
         p.lineTo(19.5, 19.5);
         p.lineTo(19.5, 15.5);
         break;
+    case Icons::Name::Speaker: // E767 (volume)
+        p.moveTo(4, 9.5);
+        p.lineTo(8, 9.5);
+        p.lineTo(12.5, 5.5);
+        p.lineTo(12.5, 18.5);
+        p.lineTo(8, 14.5);
+        p.lineTo(4, 14.5);
+        p.closeSubpath();
+        p.moveTo(15.5, 9);
+        p.cubicTo(16.8, 10.5, 16.8, 13.5, 15.5, 15);
+        p.moveTo(18, 6.5);
+        p.cubicTo(20.5, 9.5, 20.5, 14.5, 18, 17.5);
+        break;
     case Icons::Name::Info:
         p.addEllipse(QRectF(4, 4, 16, 16));
         p.moveTo(12, 11);

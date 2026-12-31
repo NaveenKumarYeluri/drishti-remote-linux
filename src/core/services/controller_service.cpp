@@ -333,14 +333,8 @@ void ControllerService::onSessionPacket(const SessionPacket &packet)
         emit videoFrameReceived(packet.videoFrame);
         break;
     case SessionPacket::Type::Audio:
-        if (m_info.supportsAudio && !packet.audioData.isEmpty()) {
+        if (m_info.supportsAudio && AudioRules::isValidChunk(packet.audioData)) {
             emit audioReceived(packet.audioData);
-            if (m_options.audioPlayback) {
-                if (!m_options.audioPlayback->isRunning()) {
-                    m_options.audioPlayback->start();
-                }
-                m_options.audioPlayback->addPcm(packet.audioData);
-            }
         }
         break;
     case SessionPacket::Type::ClipboardText:

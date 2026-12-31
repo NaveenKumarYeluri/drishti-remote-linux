@@ -146,6 +146,7 @@ private:
     QLineEdit *m_controllerNameSetting = nullptr;
     QLineEdit *m_relayUrl = nullptr;
     QComboBox *m_theme = nullptr;
+    QCheckBox *m_shareAudio = nullptr;
     QLabel *m_settingsStatus = nullptr;
 
     QPointer<ControllerService> m_controller;

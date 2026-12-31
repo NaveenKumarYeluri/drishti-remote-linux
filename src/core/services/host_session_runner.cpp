@@ -111,7 +111,7 @@ private:
 
 HostSessionRunner::HostSessionRunner(const HostSessionContext &context,
                                      std::shared_ptr<SecureSession> session, const HostOptions &options,
-                                     QObject *parent)
+                                     std::unique_ptr<IAudioCapture> audioCapture, QObject *parent)
     : QObject(parent)
     , m_context(context)
     , m_session(std::move(session))
@@ -119,6 +119,7 @@ HostSessionRunner::HostSessionRunner(const HostSessionContext &context,
     , m_quality(qBound(30, options.defaultJpegQuality, 95))
     , m_maxFps(qBound(5, options.defaultMaxFps, 30))
     , m_scale(qBound(0.25, options.defaultScale, 1.0))
+    , m_audioCapture(std::move(audioCapture))
 {
     if (m_session) {
         connect(m_session.get(), &SecureSession::packetReceived, this, &HostSessionRunner::onPacket);
@@ -142,9 +143,7 @@ HostSessionRunner::HostSessionRunner(const HostSessionContext &context,
 HostSessionRunner::~HostSessionRunner()
 {
     cancelCapture();
-    if (m_options.audioCapture && m_supportsAudio) {
-        m_options.audioCapture->stop();
-    }
+    stopAudioCapture();
     if (m_incoming.file && m_incoming.file->isOpen()) {
         m_incoming.file->close();
     }
@@ -171,21 +170,32 @@ void HostSessionRunner::start()
     m_supportsClipboard = m_options.clipboard != nullptr;
     m_supportsFileTransfer = true;
 
-    if (m_options.shareAudio && m_options.audioCapture) {
-        m_supportsAudio = m_options.audioCapture->tryStart([this](const QByteArray &chunk) {
-            QMetaObject::invokeMethod(
-                this,
-                [this, chunk]() {
-                    if (m_closed) {
-                        return;
-                    }
-                    if (m_audioQueue.size() >= 32) {
-                        m_audioQueue.dequeue();
-                    }
-                    m_audioQueue.enqueue(chunk);
-                },
-                Qt::QueuedConnection);
-        });
+    if (m_options.shareAudio && m_audioCapture) {
+        bool started = false;
+        try {
+            started = m_audioCapture->tryStart([this](const QByteArray &chunk) {
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, chunk]() {
+                        if (m_closed || !m_supportsAudio) {
+                            return;
+                        }
+                        if (m_audioQueue.size() >= 32) {
+                            m_audioQueue.dequeue();
+                        }
+                        m_audioQueue.enqueue(chunk);
+                    },
+                    Qt::QueuedConnection);
+            });
+        } catch (...) {
+            started = false;
+        }
+        m_supportsAudio = started;
+        if (!started) {
+            m_audioCapture.reset();
+        }
+    } else {
+        m_audioCapture.reset();
     }
 
     sendSessionInfo();
@@ -226,6 +236,19 @@ void HostSessionRunner::cancelCapture()
     if (m_capturePool) {
         m_capturePool->waitForDone();
     }
+}
+
+void HostSessionRunner::stopAudioCapture()
+{
+    if (m_audioCapture) {
+        try {
+            m_audioCapture->stop();
+        } catch (...) {
+            // Best-effort capture stop.
+        }
+        m_audioCapture.reset();
+    }
+    m_supportsAudio = false;
 }
 
 void HostSessionRunner::onVideoTick()
@@ -1141,10 +1164,7 @@ void HostSessionRunner::onSessionClosed(const QString &reason)
     if (m_audioTimer) {
         m_audioTimer->stop();
     }
-    if (m_options.audioCapture && m_supportsAudio) {
-        m_options.audioCapture->stop();
-        m_supportsAudio = false;
-    }
+    stopAudioCapture();
     if (m_options.input && !m_context.viewOnly) {
         m_options.input->releaseAll();
     }

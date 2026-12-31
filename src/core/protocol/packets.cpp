@@ -1,5 +1,7 @@
 #include "core/protocol/packets.h"
 
+#include "core/protocol/rules.h"
+
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -302,6 +304,9 @@ SessionPacket SessionPacket::decode(const QByteArray &plaintext)
         return p;
     }
     case PacketKind::Audio: {
+        if (!AudioRules::isValidChunk(payload)) {
+            return {};
+        }
         SessionPacket p;
         p.type = Type::Audio;
         p.audioData = payload;
@@ -358,6 +363,9 @@ QByteArray SessionPacketCodec::encodeClipboardImage(const QByteArray &png)
 
 QByteArray SessionPacketCodec::encodeAudio(const QByteArray &pcm)
 {
+    if (!AudioRules::isValidChunk(pcm)) {
+        return {};
+    }
     QByteArray out(1 + pcm.size(), '\0');
     out[0] = static_cast<char>(PacketKind::Audio);
     std::memcpy(out.data() + 1, pcm.constData(), pcm.size());

@@ -4,6 +4,7 @@
 
 #include "core/crypto/one_time_code.h"
 #include "core/net/lan_discovery.h"
+#include "core/platform/abstractions.h"
 #include "core/protocol/guid.h"
 #include "core/services/host_options.h"
 #include "core/session/handshake.h"
@@ -57,7 +58,10 @@ void HostService::updateOptions(const HostOptions &options)
         || options.enableRelay != m_options.enableRelay
         || options.enableDirectListener != m_options.enableDirectListener
         || options.enableLanDiscovery != m_options.enableLanDiscovery
-        || options.allowIncoming != m_options.allowIncoming;
+        || options.allowIncoming != m_options.allowIncoming
+        || options.shareAudio != m_options.shareAudio
+        || options.displayName != m_options.displayName
+        || options.forceViewOnly != m_options.forceViewOnly;
     m_options = options;
     if (!m_options.hasUnattendedVerifier && m_options.unattendedVerifier.isValid()) {
         m_options.hasUnattendedVerifier = true;
@@ -370,7 +374,15 @@ void HostService::startRunner(const HostHandshakeResult &result, TransportKind k
     ctx.isUnattended = result.isUnattended;
     ctx.viewOnly = result.viewOnly;
 
-    auto *runner = new HostSessionRunner(ctx, result.session, m_options, this);
+    std::unique_ptr<IAudioCapture> audioCapture;
+    if (m_options.shareAudio && m_options.audioCaptureFactory) {
+        try {
+            audioCapture.reset(m_options.audioCaptureFactory());
+        } catch (...) {
+            audioCapture.reset();
+        }
+    }
+    auto *runner = new HostSessionRunner(ctx, result.session, m_options, std::move(audioCapture), this);
     m_runners.insert(sessionId, runner);
 
     ActiveHostSession active;

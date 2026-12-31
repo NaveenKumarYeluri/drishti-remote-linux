@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/platform/abstractions.h"
 #include "core/protocol/packets.h"
 #include "core/services/host_options.h"
 #include "core/session/secure_session.h"
@@ -34,7 +35,8 @@ class HostSessionRunner : public QObject {
 
 public:
     HostSessionRunner(const HostSessionContext &context, std::shared_ptr<SecureSession> session,
-                      const HostOptions &options, QObject *parent = nullptr);
+                      const HostOptions &options, std::unique_ptr<IAudioCapture> audioCapture = nullptr,
+                      QObject *parent = nullptr);
     ~HostSessionRunner() override;
 
     void start();
@@ -112,6 +114,7 @@ private:
 
     void sendSessionInfo();
     void cancelCapture();
+    void stopAudioCapture();
     void onCaptureFinished(quint64 generation, bool ok, CapturedScreen captured);
     void handleControl(const ControlMessage &msg);
     void handleBinary(const SessionPacket &packet);
@@ -173,6 +176,7 @@ private:
     QHash<QString, GroupTotals> m_groupTotals;
 
     QQueue<QByteArray> m_audioQueue;
+    std::unique_ptr<IAudioCapture> m_audioCapture;
     int m_unread = 0;
     QList<HostChatMessage> m_transcript;
 };

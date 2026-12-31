@@ -25,6 +25,7 @@ public:
         Chat,
         File,
         Send,
+        Speaker,
         Info,
         Warning,
     };

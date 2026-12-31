@@ -7,6 +7,7 @@
 #include "core/storage/address_book.h"
 #include "core/storage/session_history.h"
 #include "host_chat_dialog.h"
+#include "platform/linux_audio.h"
 #include "platform/linux_clipboard.h"
 #include "platform/linux_session.h"
 #include "platform/x11_input_sink.h"
@@ -714,6 +715,25 @@ QWidget *MainWindow::createSettingsPage()
     networkLayout->addWidget(caption(
         tr("The relay URL applies to outgoing connections immediately and to hosting the next time you turn sharing on."),
         networkCard));
+    auto *audioRow = new QWidget(networkCard);
+    auto *audioLayout = new QHBoxLayout(audioRow);
+    audioLayout->setContentsMargins(0, 6, 0, 0);
+    audioLayout->setSpacing(16);
+    auto *audioText = new QVBoxLayout;
+    audioText->setSpacing(2);
+    audioText->addWidget(label(tr("Share system audio"), "h3", audioRow));
+    auto *audioCaption = caption(
+        tr("Stream this PC's speaker output to connected controllers (encrypted end-to-end; off by default; never recorded to disk)."),
+        audioRow);
+    audioCaption->setWordWrap(true);
+    audioText->addWidget(audioCaption);
+    audioLayout->addLayout(audioText, 1);
+    m_shareAudio = new QCheckBox(audioRow);
+    m_shareAudio->setChecked(m_settings.shareAudio);
+    m_shareAudio->setAccessibleName(tr("Share system audio"));
+    m_shareAudio->setToolTip(tr("Share this PC's system audio with connected controllers"));
+    audioLayout->addWidget(m_shareAudio, 0, Qt::AlignVCenter);
+    networkLayout->addWidget(audioRow);
     addRow(layout, networkCard);
 
     m_settingsStatus = label(QString(), "statusText", page);
@@ -840,6 +860,8 @@ void MainWindow::setHosting(bool enabled)
     options.forceViewOnly = !m_hostControlAvailable;
     options.input = m_hostControlAvailable ? m_input : nullptr;
     options.clipboard = m_clipboard;
+    options.shareAudio = m_settings.shareAudio;
+    options.audioCaptureFactory = []() -> IAudioCapture * { return new LinuxAudioCapture(); };
     options.version = QCoreApplication::applicationVersion();
     options.defaultMaxFps = 10;
     options.screen = m_screen;
@@ -1383,6 +1405,9 @@ void MainWindow::refreshSettingsPage()
     m_displayName->setText(m_settings.displayName);
     m_controllerNameSetting->setText(m_settings.controllerName);
     m_relayUrl->setText(m_settings.relayUrl);
+    if (m_shareAudio) {
+        m_shareAudio->setChecked(m_settings.shareAudio);
+    }
     m_controllerName->setText(m_settings.effectiveControllerName());
     updateRelayHint();
 }
@@ -1402,6 +1427,7 @@ void MainWindow::saveSettings()
     updated.controllerName = m_controllerNameSetting->text().trimmed();
     updated.relayUrl = relay.toString();
     updated.theme = m_theme->currentData().toString();
+    updated.shareAudio = m_shareAudio && m_shareAudio->isChecked();
     if (!m_store.save(updated)) {
         m_settingsStatus->setObjectName(QStringLiteral("statusError"));
         m_settingsStatus->setText(tr("Settings were not saved. Check that your settings directory is writable."));
@@ -1413,6 +1439,9 @@ void MainWindow::saveSettings()
     Theme::apply(*qApp, m_settings.theme);
     refreshSettingsPage();
     updateRelayHint();
+    if (m_host && m_host->isRunning()) {
+        setHosting(true);
+    }
     m_settingsStatus->setObjectName(QStringLiteral("statusSuccess"));
     m_settingsStatus->setText(tr("Settings saved."));
     m_settingsStatus->style()->unpolish(m_settingsStatus);

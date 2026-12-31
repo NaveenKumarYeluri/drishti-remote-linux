@@ -1,5 +1,7 @@
 #include "core/session/secure_session.h"
 
+#include "core/protocol/rules.h"
+
 #include <QPointer>
 
 namespace drishti {
@@ -69,6 +71,9 @@ bool SecureSession::sendFileChunk(const FileChunkPacket &chunk)
 
 bool SecureSession::sendAudio(const QByteArray &pcm)
 {
+    if (!AudioRules::isValidChunk(pcm)) {
+        return false;
+    }
     return sendPlaintext(SessionPacketCodec::encodeAudio(pcm));
 }
 

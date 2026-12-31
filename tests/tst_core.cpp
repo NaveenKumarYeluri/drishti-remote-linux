@@ -1,3 +1,4 @@
+#include "app/services/audio_playback_controller.h"
 #include "app/services/virtual_keys.h"
 #include "core/crypto/one_time_code.h"
 #include "core/crypto/secure_channel.h"
@@ -26,6 +27,7 @@
 #include "core/transport/udp_transport.h"
 
 #include <atomic>
+#include <memory>
 
 #include <QDir>
 #include <QFile>
@@ -169,6 +171,87 @@ public:
     QStringList m_files;
     int textSets = 0;
     int imageSets = 0;
+};
+
+class FakeAudioPlayback : public IAudioPlayback {
+public:
+    bool isRunning() const override { return running; }
+    void setVolume(int value) override
+    {
+        volumeValue = qBound(AudioRules::kMinVolume, value, AudioRules::kMaxVolume);
+        ++volumeSets;
+    }
+    int volume() const override { return volumeValue; }
+    bool start() override
+    {
+        ++startCalls;
+        if (startResult) {
+            running = true;
+        }
+        return startResult;
+    }
+    void addPcm(const QByteArray &pcm) override { chunks.append(pcm); }
+    void stop() override
+    {
+        ++stopCalls;
+        running = false;
+    }
+
+    bool running = false;
+    bool startResult = true;
+    int volumeValue = 100;
+    int volumeSets = 0;
+    int startCalls = 0;
+    int stopCalls = 0;
+    QList<QByteArray> chunks;
+};
+
+class FakeAudioCapture : public IAudioCapture {
+public:
+    struct Shared {
+        int created = 0;
+        int starts = 0;
+        int stops = 0;
+        int destroyed = 0;
+        bool startResult = true;
+        bool alive = false;
+        QString error = QStringLiteral("No monitor source");
+        std::function<void(const QByteArray &)> callback;
+    };
+
+    explicit FakeAudioCapture(std::shared_ptr<Shared> sharedState)
+        : shared(std::move(sharedState))
+    {
+        ++shared->created;
+    }
+    ~FakeAudioCapture() override
+    {
+        if (shared->alive) {
+            shared->alive = false;
+            shared->callback = nullptr;
+        }
+        ++shared->destroyed;
+    }
+
+    QString lastError() const override { return shared->error; }
+    bool tryStart(std::function<void(const QByteArray &)> onPcmChunk) override
+    {
+        ++shared->starts;
+        if (!shared->startResult) {
+            return false;
+        }
+        shared->callback = std::move(onPcmChunk);
+        shared->alive = true;
+        return true;
+    }
+    void stop() override
+    {
+        ++shared->stops;
+        shared->alive = false;
+        shared->callback = nullptr;
+    }
+
+    std::shared_ptr<Shared> shared;
 };
 
 } // namespace
@@ -702,6 +785,7 @@ private slots:
         QVERIFY(QFile::exists(store.filePath()));
 
         fresh.displayName = QStringLiteral("Meera-PC");
+        fresh.shareAudio = true;
         fresh.directPort = 47999;
         fresh.defaultJpegQuality = 500; // normalized to 95 on save
         fresh.theme = QStringLiteral("Light");
@@ -729,6 +813,7 @@ private slots:
         QCOMPARE(loaded.displayName, QStringLiteral("Meera-PC"));
         QCOMPARE(loaded.defaultJpegQuality, 95);
         QCOMPARE(loaded.directPort, 47999);
+        QVERIFY(loaded.shareAudio);
         QCOMPARE(loaded.theme, QStringLiteral("Light"));
         QVERIFY(loaded.unattendedVerifierValue().isValid());
         QCOMPARE(loaded.savedDevices.size(), 1);
@@ -880,6 +965,11 @@ private slots:
         hostOptions.clipboard = &clipboard;
         hostOptions.receivedFilesDirectory = tempDir.filePath(QStringLiteral("received"));
         hostOptions.defaultMaxFps = 30;
+        int audioFactoryCalls = 0;
+        hostOptions.audioCaptureFactory = [&audioFactoryCalls]() -> IAudioCapture * {
+            ++audioFactoryCalls;
+            return nullptr;
+        };
 
         HostService host(hostOptions);
         int promptCount = 0;
@@ -918,6 +1008,8 @@ private slots:
         QCOMPARE(controller.transportKind(), TransportKind::DirectTcp);
         QCOMPARE(controller.sessionInfo().authMode, QStringLiteral("code"));
         QVERIFY(controller.sessionInfo().supportsClipboard);
+        QVERIFY(!controller.sessionInfo().supportsAudio);
+        QCOMPARE(audioFactoryCalls, 0);
         QVERIFY(!controller.sessionInfo().viewOnly);
         QCOMPARE(controller.sessionInfo().displays.size(), 2);
 
@@ -1228,6 +1320,191 @@ private slots:
 
         controller.disconnectFromHost();
         host.stop();
+    }
+
+    void viewerAudioControllerBehavior()
+    {
+        auto fake = std::make_unique<FakeAudioPlayback>();
+        auto *playback = fake.get();
+        ViewerAudioController controller(std::move(fake), true);
+        QSignalSpy mutedSpy(&controller, &ViewerAudioController::mutedChanged);
+        QSignalSpy unavailableSpy(&controller, &ViewerAudioController::playbackUnavailable);
+
+        QVERIFY(controller.isSupported());
+        QVERIFY(!controller.isMuted());
+        QCOMPARE(controller.buttonText(), QStringLiteral("Mute"));
+        QCOMPARE(controller.buttonToolTip(), QStringLiteral("Mute the remote PC's system audio"));
+
+        // Invalid chunks are ignored and do not start playback.
+        controller.onAudioChunk(QByteArray(3, '\0'));
+        controller.onAudioChunk(QByteArray());
+        QCOMPARE(playback->startCalls, 0);
+        QVERIFY(playback->chunks.isEmpty());
+
+        // First valid chunk starts playback lazily at the default volume.
+        const QByteArray chunk1(AudioRules::kChunkBytes, '\x11');
+        const QByteArray chunk2(AudioRules::kChunkBytes, '\x22');
+        const QByteArray chunk3(AudioRules::kChunkBytes, '\x33');
+        controller.onAudioChunk(chunk1);
+        QCOMPARE(playback->startCalls, 1);
+        QCOMPARE(playback->volume(), AudioRules::kDefaultVolume);
+        QVERIFY(playback->isRunning());
+        QVERIFY(controller.isPlaybackStarted());
+        QCOMPARE(playback->chunks.size(), 1);
+        QCOMPARE(playback->chunks.at(0), chunk1);
+        controller.onAudioChunk(chunk2);
+        QCOMPARE(playback->startCalls, 1);
+        QCOMPARE(playback->chunks.size(), 2);
+
+        // Mute switches volume to 0 and drops incoming audio; unmute restores default volume.
+        controller.toggleMute();
+        QVERIFY(controller.isMuted());
+        QCOMPARE(mutedSpy.count(), 1);
+        QCOMPARE(controller.buttonText(), QStringLiteral("Unmute"));
+        QCOMPARE(controller.buttonToolTip(), QStringLiteral("Unmute the remote PC's system audio"));
+        QCOMPARE(playback->volume(), AudioRules::kMinVolume);
+        controller.onAudioChunk(chunk3);
+        QCOMPARE(playback->chunks.size(), 2);
+        controller.toggleMute();
+        QVERIFY(!controller.isMuted());
+        QCOMPARE(mutedSpy.count(), 2);
+        QCOMPARE(controller.buttonText(), QStringLiteral("Mute"));
+        QCOMPARE(playback->volume(), AudioRules::kDefaultVolume);
+        controller.onAudioChunk(chunk3);
+        QCOMPARE(playback->chunks.size(), 3);
+
+        // Stop is idempotent once playback has started.
+        controller.stop();
+        QCOMPARE(playback->stopCalls, 1);
+        QVERIFY(!playback->isRunning());
+        QVERIFY(!controller.isPlaybackStarted());
+        controller.stop();
+        QCOMPARE(playback->stopCalls, 1);
+        QCOMPARE(unavailableSpy.count(), 0);
+
+        // Start failure is reported once and suppresses further start attempts.
+        auto failing = std::make_unique<FakeAudioPlayback>();
+        auto *failingPlayback = failing.get();
+        failingPlayback->startResult = false;
+        ViewerAudioController failingController(std::move(failing), true);
+        QSignalSpy failureSpy(&failingController, &ViewerAudioController::playbackUnavailable);
+        failingController.onAudioChunk(chunk1);
+        QCOMPARE(failingPlayback->startCalls, 1);
+        QCOMPARE(failureSpy.count(), 1);
+        QVERIFY(failingPlayback->chunks.isEmpty());
+        failingController.onAudioChunk(chunk2);
+        QCOMPARE(failingPlayback->startCalls, 1);
+        QCOMPARE(failureSpy.count(), 1);
+
+        // Unsupported hosts never start playback or emit notices.
+        auto unsupportedPlayback = std::make_unique<FakeAudioPlayback>();
+        auto *unsupportedRaw = unsupportedPlayback.get();
+        ViewerAudioController unsupported(std::move(unsupportedPlayback), false);
+        QSignalSpy unsupportedUnavailable(&unsupported, &ViewerAudioController::playbackUnavailable);
+        unsupported.toggleMute();
+        QVERIFY(!unsupported.isMuted());
+        unsupported.onAudioChunk(chunk1);
+        QCOMPARE(unsupportedRaw->startCalls, 0);
+        QVERIFY(unsupportedRaw->chunks.isEmpty());
+        QCOMPARE(unsupportedUnavailable.count(), 0);
+    }
+
+    void hostAudioSharing()
+    {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+
+        auto audioState = std::make_shared<FakeAudioCapture::Shared>();
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const int port = probe.serverPort();
+        probe.close();
+
+        FakeScreen screen;
+        FakeInput input;
+        FakeClipboard clipboard;
+        HostOptions hostOptions;
+        hostOptions.deviceId = QStringLiteral("246813579");
+        hostOptions.displayName = QStringLiteral("Rohan-PC");
+        hostOptions.directPort = port;
+        hostOptions.listenAddress = QStringLiteral("127.0.0.1");
+        hostOptions.enableRelay = false;
+        hostOptions.enableLanDiscovery = false;
+        hostOptions.enableP2P = false;
+        hostOptions.screen = &screen;
+        hostOptions.input = &input;
+        hostOptions.clipboard = &clipboard;
+        hostOptions.receivedFilesDirectory = tempDir.filePath(QStringLiteral("received"));
+        hostOptions.shareAudio = true;
+        hostOptions.audioCaptureFactory = [audioState]() -> IAudioCapture * {
+            return new FakeAudioCapture(audioState);
+        };
+
+        HostService host(hostOptions);
+        connect(&host, &HostService::consentRequested, this, [](ConsentPrompt *prompt) {
+            QTimer::singleShot(5, prompt, &ConsentPrompt::allow);
+        });
+        host.start();
+
+        ControllerOptions controllerOptions;
+        controllerOptions.controllerName = QStringLiteral("Meera-Laptop");
+        controllerOptions.enableP2P = false;
+        controllerOptions.receivedFilesDirectory = tempDir.filePath(QStringLiteral("controller-received"));
+        ControllerService controller(controllerOptions);
+        QSignalSpy audioSpy(&controller, &ControllerService::audioReceived);
+        controller.connectDirect(QStringLiteral("127.0.0.1"), port, host.securityCode(),
+                                 QStringLiteral("code"), false);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.isConnected(), 5000);
+        QVERIFY(controller.sessionInfo().supportsAudio);
+        QCOMPARE(audioState->created, 1);
+        QCOMPARE(audioState->starts, 1);
+        QVERIFY(audioState->alive);
+
+        // A valid captured chunk is forwarded and delivered as audioReceived.
+        const QByteArray pcm(AudioRules::kChunkBytes, '\x2a');
+        QVERIFY(static_cast<bool>(audioState->callback));
+        audioState->callback(pcm);
+        QTRY_COMPARE_WITH_TIMEOUT(audioSpy.count(), 1, 2000);
+        QCOMPARE(audioSpy.at(0).at(0).toByteArray(), pcm);
+
+        // Capture is stopped and released when the session ends.
+        controller.disconnectFromHost();
+        QTRY_VERIFY_WITH_TIMEOUT(audioState->destroyed >= 1, 2000);
+        QVERIFY(audioState->stops >= 1);
+        QVERIFY(!audioState->alive);
+        host.stop();
+
+        // A capture that fails to start leaves supportsAudio false and is released immediately.
+        auto failedState = std::make_shared<FakeAudioCapture::Shared>();
+        failedState->startResult = false;
+        QTcpServer probe2;
+        QVERIFY(probe2.listen(QHostAddress::LocalHost, 0));
+        const int port2 = probe2.serverPort();
+        probe2.close();
+        HostOptions failedOptions = hostOptions;
+        failedOptions.deviceId = QStringLiteral("135792468");
+        failedOptions.displayName = QStringLiteral("Lakshmi-PC");
+        failedOptions.directPort = port2;
+        failedOptions.audioCaptureFactory = [failedState]() -> IAudioCapture * {
+            return new FakeAudioCapture(failedState);
+        };
+        HostService failedHost(failedOptions);
+        connect(&failedHost, &HostService::consentRequested, this, [](ConsentPrompt *prompt) {
+            QTimer::singleShot(5, prompt, &ConsentPrompt::allow);
+        });
+        failedHost.start();
+
+        ControllerService failedController(controllerOptions);
+        failedController.connectDirect(QStringLiteral("127.0.0.1"), port2, failedHost.securityCode(),
+                                       QStringLiteral("code"), false);
+        QTRY_VERIFY_WITH_TIMEOUT(failedController.isConnected(), 5000);
+        QVERIFY(!failedController.sessionInfo().supportsAudio);
+        QCOMPARE(failedState->created, 1);
+        QCOMPARE(failedState->starts, 1);
+        QTRY_COMPARE_WITH_TIMEOUT(failedState->destroyed, 1, 2000);
+        QVERIFY(!failedState->alive);
+        failedController.disconnectFromHost();
+        failedHost.stop();
     }
 };
 

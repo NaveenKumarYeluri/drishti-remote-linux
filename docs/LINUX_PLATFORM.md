@@ -2,7 +2,7 @@
 
 This document describes `src/platform` (`drishti_platform`): how Drishti Remote captures the screen, injects input, synchronizes the clipboard, captures/plays audio, and stores data on Linux. For the wire protocol see [PROTOCOL.md](PROTOCOL.md); for the overall design see [ARCHITECTURE.md](ARCHITECTURE.md).
 
-The desktop app uses `X11ScreenCapture` and `X11InputSink` for attended hosting with remote control on X11, falling back to view-only hosting when XTest input is unavailable. Wayland sessions can connect as controllers with full mouse/keyboard control. The X11, clipboard, PulseAudio, and XDG code exists in `src/platform`; this document also describes planned behavior, including the Wayland portal and uinput backends. See [ROADMAP.md](ROADMAP.md) for current status.
+The desktop app uses `X11ScreenCapture` and `X11InputSink` for attended hosting with remote control on X11, falling back to view-only hosting when XTest input is unavailable. Wayland sessions can connect as controllers with full mouse/keyboard control and remote system-audio playback. PulseAudio capture is wired to the **Share system audio** setting on X11 hosts, and playback is wired to the viewer's **Mute/Unmute** control. This document also describes planned behavior, including the Wayland portal and uinput backends. See [ROADMAP.md](ROADMAP.md) for current status.
 
 ## Capability detection
 
@@ -77,15 +77,15 @@ Limitations: some desktops only expose clipboard contents while an application i
 ### Capture (`LinuxAudioCapture`)
 
 - Uses libpulse (`pa_simple_new` with `PA_STREAM_RECORD`), targeting the default sink's **monitor** source (`<default-sink>.monitor`, discovered via `pa_context_get_server_info`/`pactl get-default-sink` fallback). PipeWire's PulseAudio compatibility layer (`pipewire-pulse`) implements the same API, so it works on both PulseAudio and PipeWire desktops.
-- Requests 48 kHz, signed 16-bit little-endian, 2 channels, ~20 ms fragments. If the server resamples from another rate, `AudioPcmConverter` handles format/rate conversion when needed.
-- Emits 3840-byte chunks (`AudioRules::chunkBytes`) on a worker thread. A capture failure (no server, no monitor, permission denied) sets `lastError`, returns false, and the session continues without audio.
-- `stop()` joins the read loop after closing the stream; it never blocks the GUI thread.
+- Requests 48 kHz, signed 16-bit little-endian, 2 channels from libpulse and reads 3840-byte (`AudioRules::kChunkBytes`, 20 ms) chunks on a worker thread. The audio server resamples if the device runs at another rate; `AudioPcmConverter` is available for backends that need conversion in-process.
+- Emits one callback per chunk on the capture thread. A capture failure (no server, no monitor, permission denied, timeout) sets `lastError`, returns false from `tryStart`, and the session continues without advertising audio.
+- `stop()` signals the read loop to exit and joins the worker; normal teardown completes within one 20 ms read. The host calls it when the session ends and releases the capture object.
 
 ### Playback (`LinuxAudioPlayback`)
 
-- libpulse playback stream at 48 kHz/16-bit/stereo with a bounded software buffer (~500 ms); when full, the oldest data is dropped to keep latency bounded.
-- Volume 0–100 is applied in software (sample scaling) so mute/unmute is instant and does not touch global mixer state. `volume = 0` writes silence.
-- `start()` returns false when no audio server is available; the viewer then shows the one-time unavailable notice.
+- libpulse playback stream at 48 kHz/16-bit/stereo driven by a queued writer thread with a bounded software buffer (~500 ms); when full, the oldest chunks are dropped to keep latency bounded, and `addPcm` never blocks the GUI thread.
+- Volume 0–100 is applied in software (sample scaling) so mute/unmute is instant and does not touch global mixer state. `volume = 0` writes silence. Start/stop are idempotent and restart cleanly.
+- `start()` returns false when no audio server is available; the viewer then shows the one-time unavailable notice. The viewer starts playback lazily on the first valid chunk unless muted and stops it on session close or viewer disposal.
 
 ### Desktop notes
 
@@ -126,7 +126,8 @@ Limitations: some desktops only expose clipboard contents while an application i
 | "Screen sharing is unavailable on this desktop." (Wayland) | Install/enable `xdg-desktop-portal` plus your desktop's backend (`xdg-desktop-portal-kde`/`-gnome`/`-wlr`), keep PipeWire running, and retry. The portal prompt must be approved. |
 | Black or partial capture on Wayland | XWayland root capture only sees X11 windows; use the portal backend (default when `WAYLAND_DISPLAY` is set) or run an X11 session. |
 | Remote input does nothing on Wayland | `/dev/uinput` is not writable. Add your user to the `input` group and install the udev rule, then re-login. XTest fallback only reaches X11 apps. |
-| Audio button never appears | The host did not enable **Share system audio**, or no audio server/monitor is available. Check `pactl info` and the app log (`audio capture unavailable: ...`). |
+| Audio button never appears | The host did not enable **Share system audio**, or no audio server/monitor is available. Check `pactl info` and `pactl list short sources` for the default sink's `.monitor` source. |
+| "Audio playback is unavailable on this PC." | The controller has no PulseAudio/PipeWire playback server. Check `pactl info`; the rest of the session continues normally. |
 | Clipboard images fail | The desktop clipboard does not expose images while unfocused; focus the host app once, or copy text instead. |
 | "Start at login" is refused | The home directory or `~/.config/autostart` is not writable. Create it manually or disable the setting. |
 | High CPU on 4K multi-monitor | Lower FPS/scale or capture a single monitor in the viewer's display selector; each frame still performs a full synchronous XGetImage on the capture worker. |

@@ -5,7 +5,9 @@
 #include "core/services/controller_service.h"
 #include "core/services/session_diagnostics.h"
 #include "file_transfer_panel.h"
+#include "app/services/audio_playback_controller.h"
 #include "app/services/virtual_keys.h"
+#include "platform/linux_audio.h"
 #include "styles/icons.h"
 #include "styles/ui_helpers.h"
 
@@ -42,6 +44,7 @@
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QtConcurrentRun>
+#include <memory>
 #include <utility>
 
 namespace drishti {
@@ -267,6 +270,21 @@ ViewerWindow::ViewerWindow(const ControllerSessionInfo &info, ControllerService 
     connect(m_filesButton, &QPushButton::clicked, this, &ViewerWindow::toggleFiles);
     actionRow->addWidget(m_filesButton, 0, Qt::AlignVCenter);
 
+    if (info.supportsAudio) {
+        m_audio = new ViewerAudioController(std::make_unique<LinuxAudioPlayback>(), true, this);
+        m_audioButton = Ui::button(tr("Mute"), "secondary", toolbar);
+        m_audioButton->setIcon(
+            Icons::pixmap(Icons::Name::Speaker, qApp->palette().color(QPalette::WindowText).name(), 13));
+        m_audioButton->setIconSize(QSize(14, 14));
+        m_audioButton->setToolTip(tr("Mute the remote PC's system audio"));
+        connect(m_audioButton, &QPushButton::clicked, this, &ViewerWindow::toggleAudioMute);
+        connect(m_audio, &ViewerAudioController::mutedChanged, this,
+                [this](bool) { updateAudioButton(); });
+        connect(m_audio, &ViewerAudioController::playbackUnavailable, this,
+                [this]() { showNotice(tr("Audio playback is unavailable on this PC.")); });
+        actionRow->addWidget(m_audioButton, 0, Qt::AlignVCenter);
+    }
+
     auto *fullscreen = Ui::button(tr("Fullscreen"), "secondary", toolbar);
     fullscreen->setIcon(Icons::pixmap(Icons::Name::Monitor, qApp->palette().color(QPalette::WindowText).name(), 13));
     fullscreen->setToolTip(tr("Toggle fullscreen (F11)"));
@@ -449,9 +467,23 @@ ViewerWindow::ViewerWindow(const ControllerSessionInfo &info, ControllerService 
     auto *chatShortcut = new QShortcut(QKeySequence(Qt::Key_F9), this);
     connect(chatShortcut, &QShortcut::activated, this, &ViewerWindow::toggleChat);
     connect(disconnect, &QPushButton::clicked, this, &QDialog::reject);
+    connect(this, &QDialog::finished, this, [this]() {
+        if (m_audio) {
+            m_audio->stop();
+        }
+    });
 
     if (m_controller) {
         connect(m_controller, &ControllerService::videoFrameReceived, this, &ViewerWindow::showFrame);
+        if (m_audio) {
+            connect(m_controller, &ControllerService::audioReceived, m_audio,
+                    &ViewerAudioController::onAudioChunk);
+        }
+        connect(m_controller, &ControllerService::closed, this, [this](const QString &) {
+            if (m_audio) {
+                m_audio->stop();
+            }
+        });
         connect(m_controller, &ControllerService::pongReceived, this, [this](int id) {
             if (id != m_pendingPingId) {
                 return;
@@ -518,6 +550,9 @@ ViewerWindow::ViewerWindow(const ControllerSessionInfo &info, ControllerService 
 
 ViewerWindow::~ViewerWindow()
 {
+    if (m_audio) {
+        m_audio->stop();
+    }
     if (m_controller) {
         m_controller->disconnect(this);
         if (m_controller->isConnected()) {
@@ -1163,6 +1198,22 @@ void ViewerWindow::updateFilesButton()
     if (m_filesButton) {
         m_filesButton->setChecked(m_sideOpen && m_sideTab == SideTab::Files);
     }
+}
+
+void ViewerWindow::toggleAudioMute()
+{
+    if (m_audio) {
+        m_audio->toggleMute();
+    }
+}
+
+void ViewerWindow::updateAudioButton()
+{
+    if (!m_audio || !m_audioButton) {
+        return;
+    }
+    m_audioButton->setText(m_audio->buttonText());
+    m_audioButton->setToolTip(m_audio->buttonToolTip());
 }
 
 void ViewerWindow::sendChatMessage(const QString &text)

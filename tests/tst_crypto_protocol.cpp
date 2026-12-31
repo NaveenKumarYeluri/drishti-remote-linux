@@ -169,6 +169,15 @@ private slots:
         const auto audioPacket = SessionPacket::decode(SessionPacketCodec::encodeAudio(pcm));
         QCOMPARE(audioPacket.type, SessionPacket::Type::Audio);
         QCOMPARE(audioPacket.audioData.size(), AudioRules::kChunkBytes);
+
+        // Invalid audio chunks are rejected by both encode and decode.
+        QVERIFY(SessionPacketCodec::encodeAudio(QByteArray(3, '\0')).isEmpty());
+        QVERIFY(SessionPacketCodec::encodeAudio(QByteArray()).isEmpty());
+        const QByteArray malformed = QByteArray(1, static_cast<char>(PacketKind::Audio)) + QByteArray(3, '\0');
+        QCOMPARE(SessionPacket::decode(malformed).type, SessionPacket::Type::Invalid);
+        const QByteArray oversized =
+            QByteArray(1, static_cast<char>(PacketKind::Audio)) + QByteArray(AudioRules::kMaxChunkBytes + 4, '\0');
+        QCOMPARE(SessionPacket::decode(oversized).type, SessionPacket::Type::Invalid);
     }
 
     void fileChunkPacketRoundTrip()

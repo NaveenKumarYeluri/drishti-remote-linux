@@ -17,7 +17,6 @@ class IScreenCapture;
 class IInputSink;
 class IClipboardAccess;
 class IAudioCapture;
-class IAudioPlayback;
 
 struct HostOptions {
     QString deviceId;
@@ -50,7 +49,9 @@ struct HostOptions {
     IScreenCapture *screen = nullptr;
     IInputSink *input = nullptr;
     IClipboardAccess *clipboard = nullptr;
-    IAudioCapture *audioCapture = nullptr;
+    /// Creates a fresh system-audio capture for each host session when shareAudio is true.
+    /// The session runner takes ownership and stops/deletes it when the session ends.
+    std::function<IAudioCapture *()> audioCaptureFactory;
 };
 
 struct ActiveHostSession {
@@ -145,7 +146,6 @@ struct ControllerOptions {
     QString receivedFilesDirectory;
     IInputSink *input = nullptr;
     IClipboardAccess *clipboard = nullptr;
-    IAudioPlayback *audioPlayback = nullptr;
 };
 
 QString defaultReceivedFilesDirectory();

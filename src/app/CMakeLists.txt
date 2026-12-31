@@ -14,6 +14,8 @@ add_executable(DrishtiRemote
     file_transfer_panel.cpp
     host_chat_dialog.h
     host_chat_dialog.cpp
+    services/audio_playback_controller.h
+    services/audio_playback_controller.cpp
     services/virtual_keys.h
     services/virtual_keys.cpp
     styles/chip.h
