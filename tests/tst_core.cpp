@@ -1,3 +1,4 @@
+#include "app/services/virtual_keys.h"
 #include "core/crypto/one_time_code.h"
 #include "core/crypto/secure_channel.h"
 #include "core/crypto/srp.h"
@@ -115,6 +116,10 @@ public:
         lastExtended = extended;
         ++keys;
     }
+    void releaseAll() override
+    {
+        ++releaseAllCalls;
+    }
     void text(const QString &value) override
     {
         lastText = value;
@@ -128,6 +133,7 @@ public:
     int lastVk = 0;
     bool lastExtended = false;
     QString lastText;
+    int releaseAllCalls = 0;
     int moves = 0;
     int buttons = 0;
     int wheels = 0;
@@ -459,6 +465,77 @@ private slots:
         t2->close();
         delete t1;
         delete t2;
+    }
+
+    void virtualKeyMapping()
+    {
+        int vk = 0;
+        bool extended = false;
+        QVERIFY(VirtualKeys::tryGetVirtualKey(Qt::Key_A, vk, extended));
+        QCOMPARE(vk, 0x41);
+        QVERIFY(!extended);
+        QVERIFY(VirtualKeys::tryGetVirtualKey(Qt::Key_Z, vk, extended));
+        QCOMPARE(vk, 0x5A);
+        QVERIFY(VirtualKeys::tryGetVirtualKey(Qt::Key_7, vk, extended));
+        QCOMPARE(vk, 0x37);
+        QVERIFY(VirtualKeys::tryGetVirtualKey(Qt::Key_F12, vk, extended));
+        QCOMPARE(vk, 0x7B);
+        QVERIFY(VirtualKeys::tryGetVirtualKey(Qt::Key_Return, vk, extended));
+        QCOMPARE(vk, 0x0D);
+        QVERIFY(!extended);
+        QVERIFY(VirtualKeys::tryGetVirtualKey(Qt::Key_Enter, vk, extended));
+        QCOMPARE(vk, 0x0D);
+        QVERIFY(extended);
+        QVERIFY(VirtualKeys::tryGetVirtualKey(Qt::Key_Left, vk, extended));
+        QCOMPARE(vk, 0x25);
+        QVERIFY(extended);
+        QVERIFY(VirtualKeys::tryGetVirtualKey(Qt::Key_Control, vk, extended));
+        QCOMPARE(vk, 0xA2);
+        QVERIFY(VirtualKeys::tryGetVirtualKey(Qt::Key_Alt, vk, extended));
+        QCOMPARE(vk, 0xA4);
+        QVERIFY(VirtualKeys::tryGetVirtualKey(Qt::Key_Shift, vk, extended));
+        QCOMPARE(vk, 0xA0);
+        QVERIFY(VirtualKeys::tryGetVirtualKey(Qt::Key_Meta, vk, extended));
+        QCOMPARE(vk, 0x5B);
+        QVERIFY(extended);
+        QVERIFY(VirtualKeys::tryGetVirtualKey(Qt::Key_Semicolon, vk, extended));
+        QCOMPARE(vk, 0xBA);
+        QVERIFY(VirtualKeys::tryGetVirtualKey(Qt::Key_Backslash, vk, extended));
+        QCOMPARE(vk, 0xDC);
+        QVERIFY(!VirtualKeys::tryGetVirtualKey(Qt::Key_unknown, vk, extended));
+
+        QVERIFY(VirtualKeys::isModifierKey(Qt::Key_Control));
+        QVERIFY(VirtualKeys::isModifierKey(Qt::Key_Alt));
+        QVERIFY(VirtualKeys::isModifierKey(Qt::Key_Meta));
+        QVERIFY(!VirtualKeys::isModifierKey(Qt::Key_A));
+        QVERIFY(VirtualKeys::isControlKey(Qt::Key_Control));
+        QVERIFY(VirtualKeys::isAltKey(Qt::Key_AltGr));
+        QVERIFY(VirtualKeys::isShiftKey(Qt::Key_Shift));
+        QVERIFY(VirtualKeys::isWindowsKey(Qt::Key_Super_R));
+
+        // Modifier-aware mapping keeps numpad keys distinct from the main row and recovers
+        // the base virtual key from shifted punctuation symbols.
+        QVERIFY(VirtualKeys::tryGetVirtualKey(Qt::Key_7, Qt::KeypadModifier, vk, extended));
+        QCOMPARE(vk, 0x67);
+        QVERIFY(VirtualKeys::tryGetVirtualKey(Qt::Key_7, Qt::NoModifier, vk, extended));
+        QCOMPARE(vk, 0x37);
+        QVERIFY(VirtualKeys::tryGetVirtualKey(Qt::Key_Plus, Qt::KeypadModifier, vk, extended));
+        QCOMPARE(vk, 0x6B);
+        QVERIFY(VirtualKeys::tryGetVirtualKey(Qt::Key_Slash, Qt::KeypadModifier, vk, extended));
+        QCOMPARE(vk, 0x6F);
+        QVERIFY(VirtualKeys::tryGetVirtualKey(Qt::Key_Enter, Qt::KeypadModifier, vk, extended));
+        QCOMPARE(vk, 0x0D);
+        QVERIFY(extended);
+        QVERIFY(VirtualKeys::tryGetVirtualKey(Qt::Key_Exclam, vk, extended));
+        QCOMPARE(vk, 0x31);
+        QVERIFY(VirtualKeys::tryGetVirtualKey(Qt::Key_Colon, vk, extended));
+        QCOMPARE(vk, 0xBA);
+        QVERIFY(VirtualKeys::tryGetVirtualKey(Qt::Key_Question, vk, extended));
+        QCOMPARE(vk, 0xBF);
+
+        QCOMPARE(VirtualKeys::printableText(QStringLiteral("a\tb\nc\x7f")), QStringLiteral("abc"));
+        QCOMPARE(VirtualKeys::printableText(QStringLiteral("नमस्ते 123")), QStringLiteral("नमस्ते 123"));
+        QCOMPARE(VirtualKeys::printableText(QStringLiteral("\x01\x02")), QString());
     }
 
     void addressBookAndSessionHistory()
@@ -940,6 +1017,7 @@ private slots:
 
         controller.disconnectFromHost();
         QTRY_COMPARE_WITH_TIMEOUT(sessionAdded.count(), 1, 1000);
+        QTRY_VERIFY_WITH_TIMEOUT(input.releaseAllCalls >= 1, 1000);
         host.stop();
         QVERIFY(!host.isRunning());
     }

@@ -18,6 +18,7 @@ public:
     void mouseWheel(int delta) override;
     void key(int virtualKey, bool down, bool extended) override;
     void text(const QString &value) override;
+    void releaseAll() override;
 
 private:
     class Private;

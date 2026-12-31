@@ -28,6 +28,7 @@ class ConsentPrompt;
 class HostChatDialog;
 class HostService;
 class ViewerWindow;
+class X11InputSink;
 class X11ScreenCapture;
 
 /// Desktop shell mirroring the Windows edition's MainWindow: brand sidebar with navigation,
@@ -90,6 +91,8 @@ private:
     QPushButton *m_copyCode = nullptr;
     HostService *m_host = nullptr;
     X11ScreenCapture *m_screen = nullptr;
+    X11InputSink *m_input = nullptr;
+    bool m_hostControlAvailable = false;
 
     // Connect
     bool m_usesPassword = false;
@@ -107,6 +110,7 @@ private:
     ModeCard *m_relayMode = nullptr;
     ModeCard *m_directMode = nullptr;
     bool m_directSelected = false;
+    QPushButton *m_viewOnlyToggle = nullptr;
     QFrame *m_addressBookCard = nullptr;
     QLineEdit *m_savedSearch = nullptr;
     QGridLayout *m_groupFilters = nullptr;

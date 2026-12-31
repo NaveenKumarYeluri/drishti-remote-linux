@@ -2,13 +2,13 @@
 
 > **This file is the single source of truth for the project.** Update it whenever architecture, status, commands, or decisions change. Other AIs/developers should read this first, then [docs/](docs/).
 
-Last updated: 2026-12-30
+Last updated: 2026-12-31
 
 ## 1. What we are building
 
 **Drishti Remote — Linux edition** (दृष्टि = "vision/sight") is the Linux port of the open-source remote desktop application Drishti Remote.
 
-- **Now:** Qt Widgets view-only controller with address book and session history, encrypted in-session chat, and opt-in attended X11 hosting over direct TCP or shared relay, plus the self-hosted relay. Interactive cross-edition verification is pending.
+- **Now:** Qt Widgets controller with remote mouse/keyboard control and an opt-in view-only toggle, address book and session history, encrypted in-session chat, and opt-in attended X11 hosting (XTest control, or view-only fallback when input injection is unavailable) over direct TCP or shared relay, plus the self-hosted relay. Interactive cross-edition verification is pending.
 - **Interoperability (hard requirement):** wire-compatible with the Windows edition (`https://github.com/NaveenKumarYeluri/drishti-remote`, .NET 11 + Avalonia) — same protocol v1, same 9-digit device IDs, same relay server, Linux ⇄ Windows sessions in both directions.
 - **Derivation:** the protocol design, relay behavior, feature set, tests structure, branding, and docs are adapted from the upstream Windows edition (AGPL-3.0-or-later). All C++ code in this repo is a from-scratch implementation of the same wire protocol; the Linux platform layer, packaging, scripts, and CI are new. See [NOTICE.md](NOTICE.md).
 - **License:** GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later).
@@ -112,8 +112,8 @@ The architecture mirrors the upstream Windows edition ([docs/ARCHITECTURE.md](do
 - `core` depends only on Qt (Core/Network/Gui) + OpenSSL. `platform` and `server` depend on `core`. `app` depends on `core` + `platform`.
 - Transports: direct TCP (1-byte kind + 4-byte big-endian length + payload, port 47821), relay WebSockets (`/ws/host`, `/ws/control`, port 47800), reliable UDP (`DRU1`) for direct P2P with relay fallback before the SRP handshake.
 - Handshake: SRP-6a (RFC 3526 group 14, SHA-256, identity `drishti`), then AES-256-GCM with directional HKDF keys and counter nonces. Plaintext packets: `[kind:1][payload]` — 1 video, 2 control JSON, 3 clipboard text, 4 file chunk, 5 clipboard image, 6 audio.
-- Host service: direct listener, LAN discovery (UDP 47825), relay loop with backoff, 5-minute OTP rotation, consent prompts (60 s, Deny default), per-session runners with view-only enforcement, clipboard polling (~700 ms), audio forwarding, host→controller file transfer.
-- Controller service: connect (direct/relay), handshake, viewer events, input/clipboard/file/chat helpers (chat stays available in view-only), view-only local enforcement, host-file offers with Receive/Decline (60 s timeout).
+- Host service: direct listener, LAN discovery (UDP 47825), relay loop with backoff, 5-minute OTP rotation, consent prompts (60 s, Deny default), per-session runners with view-only enforcement, XTest input injection (view-only fallback when unavailable), clipboard polling (~700 ms), audio forwarding, host→controller file transfer.
+- Controller service: connect (direct/relay), handshake, viewer events, input/clipboard/file/chat helpers (chat stays available in view-only), view-only local enforcement, host-file offers with Receive/Decline (60 s timeout). The Qt viewer forwards keyboard/mouse/wheel/text over the letterboxed screen surface, maps Qt keys to Windows VKs (`src/app/services/virtual_keys`), and releases all held inputs on focus loss, chat focus, or close.
 
 ### C++/Qt implementation model (differs from upstream's async/await)
 
@@ -196,14 +196,15 @@ ctest --test-dir build --output-on-failure
 ### Phase 3 — Linux platform layer
 - [x] LinuxPaths, LinuxSession, XdgAutostart helpers
 - [x] Initial X11 capture, XTest input, Qt clipboard, and PulseAudio implementations
-- [x] Bound X11 frame capture and wire attended view-only hosting into the app
+- [x] Bound X11 frame capture and wire attended X11 hosting (control with view-only fallback) into the app
 - [x] Move host screen capture and JPEG encoding off the GUI thread
-- [ ] Complete keyboard mapping and audio monitor handling
+- [x] Wire XTest mouse/keyboard/text injection and release-all-keys cleanup into hosting
+- [ ] Complete keyboard mapping refinements (layout-specific remapping) and audio monitor handling
 - [ ] Wayland portal capture and uinput input
 
 ### Phase 4 — App (Qt Widgets)
 - [x] Windows-style MainWindow with five scrollable pages, branded sidebar, vector glyphs, and Dark/Light/System palettes
-- [x] Direct and relay view-only controller, live JPEG viewer, fullscreen and disconnect
+- [x] Direct and relay controller with remote mouse/keyboard control, per-session view-only toggle, live JPEG viewer, fullscreen and disconnect
 - [x] Opt-in host sharing controls, rotating code, route status and timed host consent dialog
 - [x] Viewer display selection, streaming presets, ping quality and copyable diagnostics
 - [x] Encrypted in-session chat in the viewer side panel and host chat window

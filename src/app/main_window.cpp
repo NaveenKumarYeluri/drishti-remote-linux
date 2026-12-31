@@ -8,6 +8,7 @@
 #include "core/storage/session_history.h"
 #include "host_chat_dialog.h"
 #include "platform/linux_session.h"
+#include "platform/x11_input_sink.h"
 #include "platform/x11_screen_capture.h"
 #include "styles/theme.h"
 #include "styles/ui_helpers.h"
@@ -316,7 +317,7 @@ QWidget *MainWindow::createHomePage()
     auto *sharing = subtle(page);
     auto *sharingLayout = cardLayout(sharing, 14, 8);
     m_acceptConnections = new QCheckBox(tr("Accept connections"), sharing);
-    m_hostStatus = caption(tr("Screen sharing is off. Turn it on to allow view-only requests."), sharing);
+    m_hostStatus = caption(tr("Screen sharing is off. Turn it on to allow connection requests."), sharing);
     if (!LinuxSession::isX11()) {
         m_acceptConnections->setEnabled(false);
         m_hostStatus->setText(tr("Hosting requires an X11 desktop. You can still connect to other computers."));
@@ -481,11 +482,21 @@ QWidget *MainWindow::createConnectPage()
     viewOnlyTitle->setTextFormat(Qt::PlainText);
     viewOnlyText->addWidget(viewOnlyTitle);
     viewOnlyText->addWidget(caption(
-        tr("Watch the remote screen without controlling the mouse or keyboard, syncing the clipboard, or transferring files."),
+        tr("Watch the remote screen without controlling the mouse or keyboard, "
+           "syncing the clipboard, or transferring files."),
         viewOnlyRow));
     viewOnlyLayout->addLayout(viewOnlyText, 1);
-    viewOnlyLayout->addWidget(chip(tr("Always on"), QStringLiteral("chipAccent"), viewOnlyRow),
-                              0, Qt::AlignVCenter);
+    m_viewOnlyToggle = button(tr("Off"), "pill", viewOnlyRow);
+    m_viewOnlyToggle->setCheckable(true);
+    m_viewOnlyToggle->setAccessibleName(tr("View only"));
+    m_viewOnlyToggle->setMinimumWidth(52);
+    m_viewOnlyToggle->setToolTip(tr("When on, the session cannot control the remote PC"));
+    connect(m_viewOnlyToggle, &QPushButton::toggled, this, [this](bool checked) {
+        if (m_viewOnlyToggle) {
+            m_viewOnlyToggle->setText(checked ? tr("On") : tr("Off"));
+        }
+    });
+    viewOnlyLayout->addWidget(m_viewOnlyToggle, 0, Qt::AlignVCenter);
     form->addWidget(viewOnlyRow);
 
     // Controller name
@@ -622,7 +633,7 @@ QWidget *MainWindow::createSessionsPage()
     auto *hostSessionsLayout = cardLayout(m_hostSessionsCard, 20, 12);
     hostSessionsLayout->addWidget(h2(tr("Active host sessions"), m_hostSessionsCard));
     hostSessionsLayout->addWidget(caption(
-        tr("People currently viewing this PC. Chat is end-to-end encrypted and works in view-only sessions."),
+        tr("People currently connected to this PC. Chat is end-to-end encrypted and is kept in memory only."),
         m_hostSessionsCard));
     m_hostSessionsList = new QVBoxLayout;
     m_hostSessionsList->setSpacing(8);
@@ -810,6 +821,10 @@ void MainWindow::setHosting(bool enabled)
         m_hostStatus->setText(tr("Could not open an X11 display for sharing."));
         return;
     }
+    if (!m_input) {
+        m_input = new X11InputSink(this);
+    }
+    m_hostControlAvailable = m_input->initialize();
 
     HostOptions options;
     options.deviceId = m_settings.deviceId;
@@ -820,7 +835,8 @@ void MainWindow::setHosting(bool enabled)
     options.directPort = m_settings.directPort;
     options.enableLanDiscovery = false;
     options.enableP2P = false;
-    options.forceViewOnly = true;
+    options.forceViewOnly = !m_hostControlAvailable;
+    options.input = m_hostControlAvailable ? m_input : nullptr;
     options.version = QCoreApplication::applicationVersion();
     options.defaultMaxFps = 10;
     options.screen = m_screen;
@@ -865,7 +881,7 @@ void MainWindow::refreshHosting()
     m_securityCode->setText(status.running ? status.securityCode : QStringLiteral("----"));
     m_copyCode->setEnabled(status.running);
     if (!status.running) {
-        m_hostStatus->setText(tr("Screen sharing is off. Turn it on to allow view-only requests."));
+        m_hostStatus->setText(tr("Screen sharing is off. Turn it on to allow connection requests."));
         m_sharingSummary->setText(tr("Screen sharing off"));
         return;
     }
@@ -884,13 +900,18 @@ void MainWindow::refreshHosting()
     } else if (status.relayState == QLatin1String("Connecting")) {
         details.append(tr("Waiting for relay registration"));
     }
+    if (!m_hostControlAvailable) {
+        details.append(tr("Input control unavailable; view-only requests only"));
+    }
     if (details.isEmpty()) {
         details.append(tr("No connection route available"));
     }
     details.append(tr("%n active viewer(s)", nullptr, status.sessions.size()));
     m_hostStatus->setText(details.join(QStringLiteral(". ")));
-    m_sharingSummary->setText(status.sessions.isEmpty() ? tr("Accepting view-only requests")
-                                                        : tr("Screen sharing active"));
+    m_sharingSummary->setText(
+        status.sessions.isEmpty()
+            ? (m_hostControlAvailable ? tr("Accepting view and control requests") : tr("Accepting view-only requests"))
+            : tr("Screen sharing active"));
 }
 
 void MainWindow::refreshHostSessions()
@@ -928,10 +949,9 @@ void MainWindow::refreshHostSessions()
                                 "h3", row));
         titles->addWidget(caption(session.subtitle(), row));
         rowLayout->addLayout(titles, 1);
-        if (session.viewOnly) {
-            rowLayout->addWidget(chip(tr("VIEW ONLY"), QStringLiteral("chipAccent"), row), 0,
-                                 Qt::AlignVCenter);
-        }
+        rowLayout->addWidget(chip(session.viewOnly ? tr("VIEW ONLY") : tr("CONTROL"),
+                                  session.viewOnly ? QStringLiteral("chipAccent") : QStringLiteral("chipWarn"), row),
+                             0, Qt::AlignVCenter);
         auto *chatButton = button(session.unreadChatCount > 0
                                       ? tr("Chat (%1)").arg(session.unreadChatCount)
                                       : tr("Chat"),
@@ -1303,7 +1323,11 @@ void MainWindow::requestConsent(ConsentPrompt *prompt)
                                    QMessageBox::Yes | QMessageBox::No, this);
     dialog->setTextFormat(Qt::PlainText);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setText(tr("%1 wants to view your screen.").arg(prompt->controllerName()));
+    dialog->setWindowTitle(prompt->viewOnly() ? tr("Incoming view-only request")
+                                              : tr("Incoming control request"));
+    dialog->setText(prompt->viewOnly()
+                        ? tr("%1 wants to view your screen.").arg(prompt->controllerName())
+                        : tr("%1 wants to view and control your screen.").arg(prompt->controllerName()));
     dialog->button(QMessageBox::Yes)->setText(tr("Allow"));
     dialog->button(QMessageBox::No)->setText(tr("Deny"));
     dialog->setDefaultButton(QMessageBox::No);
@@ -1336,7 +1360,11 @@ void MainWindow::requestConsent(ConsentPrompt *prompt)
             pending->expire();
             return;
         }
-        dialog->setInformativeText(tr("View only. The request expires in %n second(s).", nullptr, (ms + 999) / 1000));
+        const int seconds = (ms + 999) / 1000;
+        dialog->setInformativeText(
+            pending->viewOnly()
+                ? tr("View only. The request expires in %n second(s).", nullptr, seconds)
+                : tr("Keyboard and mouse control. The request expires in %n second(s).", nullptr, seconds));
     };
     connect(timer, &QTimer::timeout, dialog, refresh);
     refresh();
@@ -1462,7 +1490,8 @@ void MainWindow::onConnectClicked()
         refreshAddressBook();
         m_target->setText(m_pendingTarget);
         const QString hostName = info.hostName.isEmpty() ? tr("Remote host") : info.hostName;
-        const QString status = tr("Connected to %1 (view only).").arg(hostName);
+        const QString status = info.viewOnly ? tr("Connected to %1 (view only).").arg(hostName)
+                                             : tr("Connected to %1.").arg(hostName);
         m_progress->hide();
         m_status->setText(status);
         m_connectBtn->setText(tr("Disconnect"));
@@ -1487,10 +1516,11 @@ void MainWindow::onConnectClicked()
     m_sessionStatus->setText(m_status->text());
     m_sessionEmpty->hide();
     m_sessionActive->show();
+    const bool viewOnly = m_viewOnlyToggle && m_viewOnlyToggle->isChecked();
     if (m_directSelected) {
-        m_controller->connectDirect(host, port, secret, m_pendingAuth, true);
+        m_controller->connectDirect(host, port, secret, m_pendingAuth, viewOnly);
     } else {
-        m_controller->connectRelay(m_pendingRelayUrl, target, secret, m_pendingAuth, true);
+        m_controller->connectRelay(m_pendingRelayUrl, target, secret, m_pendingAuth, viewOnly);
     }
 }
 

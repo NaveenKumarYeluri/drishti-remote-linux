@@ -1134,6 +1134,9 @@ void HostSessionRunner::onSessionClosed(const QString &reason)
         m_options.audioCapture->stop();
         m_supportsAudio = false;
     }
+    if (m_options.input && !m_context.viewOnly) {
+        m_options.input->releaseAll();
+    }
     if (m_incoming.active) {
         if (m_incoming.file && m_incoming.file->isOpen()) {
             m_incoming.file->close();

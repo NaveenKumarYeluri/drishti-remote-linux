@@ -2,7 +2,7 @@
 
 This document describes `src/platform` (`drishti_platform`): how Drishti Remote captures the screen, injects input, synchronizes the clipboard, captures/plays audio, and stores data on Linux. For the wire protocol see [PROTOCOL.md](PROTOCOL.md); for the overall design see [ARCHITECTURE.md](ARCHITECTURE.md).
 
-The desktop app uses `X11ScreenCapture` for attended view-only hosting on X11. Wayland sessions can connect as controllers. The X11, clipboard, PulseAudio, and XDG code exists in `src/platform`; this document also describes planned behavior, including the Wayland portal and uinput backends. See [ROADMAP.md](ROADMAP.md) for current status.
+The desktop app uses `X11ScreenCapture` and `X11InputSink` for attended hosting with remote control on X11, falling back to view-only hosting when XTest input is unavailable. Wayland sessions can connect as controllers with full mouse/keyboard control. The X11, clipboard, PulseAudio, and XDG code exists in `src/platform`; this document also describes planned behavior, including the Wayland portal and uinput backends. See [ROADMAP.md](ROADMAP.md) for current status.
 
 ## Capability detection
 

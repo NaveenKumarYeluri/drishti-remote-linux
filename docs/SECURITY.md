@@ -67,7 +67,7 @@ The handshake is identical for direct and relayed sessions. Pre-handshake text f
 
 - Keep your distribution and Drishti Remote updated. Automatic update checks are off by default; enable **Settings → Updates → Check for updates automatically** or use **Check now**. Updates are verified against the release SHA-256 before installation, but the app and checksums are not code-signed yet.
 - Use the relay only over `wss://` outside your LAN.
-- Require approval for attended sessions and review the controller name, route, and view-only label before allowing.
+- Require approval for attended sessions and review the controller name, route, and whether the prompt asks for view-only or keyboard and mouse control before allowing.
 - Clipboard sync transfers plain text, PNG images (≤ 12 MiB), and copied file lists (≤ 8 files, 16 MiB each, 32 MiB total) in both directions when not view-only. Avoid copying sensitive clipboard content while a session is active; use view-only when you do not want any clipboard sync.
 - In-session chat messages are encrypted in transit and never written to disk or the app log, but the other participant can read them and copy them elsewhere. Do not send secrets you would not want the remote user to keep.
 - **Share system audio** is off by default. Enable it only when you want connected controllers to hear this PC's playback output. Remote audio is decrypted and played on the controller PC and is never written to disk or session recordings; mute or disable audio if you do not want listeners.

@@ -4,6 +4,7 @@
 #include "core/protocol/packets.h"
 #include "core/services/controller_service.h"
 #include "core/services/session_diagnostics.h"
+#include "app/services/virtual_keys.h"
 #include "styles/icons.h"
 #include "styles/ui_helpers.h"
 
@@ -17,13 +18,18 @@
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QImageReader>
+#include <QInputMethodEvent>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPalette>
 #include <QPushButton>
 #include <QShortcut>
+#include <QShowEvent>
 #include <QTimer>
 #include <QToolTip>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 #include <QtConcurrentRun>
 #include <utility>
 
@@ -169,6 +175,10 @@ ViewerWindow::ViewerWindow(const ControllerSessionInfo &info, ControllerService 
     actionRow->setSpacing(8);
     if (m_viewOnly) {
         actionRow->addWidget(Ui::chip(tr("VIEW ONLY"), "chipAccent", toolbar), 0, Qt::AlignVCenter);
+    } else {
+        auto *controlChip = Ui::chip(tr("CONTROL"), "chipOnline", toolbar);
+        controlChip->setToolTip(tr("Mouse and keyboard input is sent to the remote PC"));
+        actionRow->addWidget(controlChip, 0, Qt::AlignVCenter);
     }
     actionRow->addStretch();
 
@@ -203,6 +213,10 @@ ViewerWindow::ViewerWindow(const ControllerSessionInfo &info, ControllerService 
     m_screen->setAlignment(Qt::AlignCenter);
     m_screen->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
     m_screen->setMinimumSize(1, 1);
+    m_screen->setFocusPolicy(Qt::StrongFocus);
+    m_screen->setMouseTracking(true);
+    m_screen->setAttribute(Qt::WA_InputMethodEnabled, true);
+    m_screen->installEventFilter(this);
     bodyLayout->addWidget(m_screen, 1);
 
     m_chatSide = new QWidget(body);
@@ -235,6 +249,11 @@ ViewerWindow::ViewerWindow(const ControllerSessionInfo &info, ControllerService 
     bodyLayout->addWidget(m_chatSide, 0);
     layout->addWidget(body, 1);
     connect(m_chat, &ChatPanel::sendRequested, this, &ViewerWindow::sendChatMessage);
+    connect(qApp, &QApplication::focusChanged, this, [this](QWidget *old, QWidget *now) {
+        if (old == m_screen && now != m_screen) {
+            releaseKeys();
+        }
+    });
 
     const auto toggleFullscreen = [this] {
         if (isFullScreen()) {
@@ -295,6 +314,298 @@ ViewerWindow::ViewerWindow(const ControllerSessionInfo &info, ControllerService 
     });
 }
 
+ViewerWindow::~ViewerWindow()
+{
+    releaseAllInput();
+}
+
+bool ViewerWindow::controlActive() const
+{
+    return !m_viewOnly && m_controller && m_controller->isConnected() && !m_controller->isViewOnly();
+}
+
+void ViewerWindow::showEvent(QShowEvent *event)
+{
+    QDialog::showEvent(event);
+    m_screen->setFocus(Qt::OtherFocusReason);
+}
+
+void ViewerWindow::releaseKeys()
+{
+    const auto down = std::exchange(m_downKeys, {});
+    m_pressedKeys.clear();
+    if (!m_controller) {
+        return;
+    }
+    for (auto it = down.cbegin(); it != down.cend(); ++it) {
+        if (m_controller->isConnected()) {
+            m_controller->sendKey(it.value().first, false, it.value().second);
+        }
+    }
+}
+
+void ViewerWindow::releaseMouseButtons()
+{
+    const QStringList buttons = m_pressedButtons.values();
+    m_pressedButtons.clear();
+    if (!m_controller || !m_controller->isConnected()) {
+        return;
+    }
+    for (const QString &button : buttons) {
+        m_controller->sendMouseButton(button, false, m_lastNx, m_lastNy);
+    }
+}
+
+void ViewerWindow::releaseAllInput()
+{
+    releaseKeys();
+    releaseMouseButtons();
+}
+
+bool ViewerWindow::mapPoint(const QPointF &point, bool clamp, double &nx, double &ny) const
+{
+    if (!m_screen || m_image.isNull()) {
+        return false;
+    }
+    const double frameWidth = m_image.width();
+    const double frameHeight = m_image.height();
+    const double boundsWidth = m_screen->width();
+    const double boundsHeight = m_screen->height();
+    if (frameWidth <= 0 || frameHeight <= 0 || boundsWidth <= 0 || boundsHeight <= 0) {
+        return false;
+    }
+    const double scale = qMin(boundsWidth / frameWidth, boundsHeight / frameHeight);
+    const double renderedWidth = frameWidth * scale;
+    const double renderedHeight = frameHeight * scale;
+    const double offsetX = (boundsWidth - renderedWidth) / 2.0;
+    const double offsetY = (boundsHeight - renderedHeight) / 2.0;
+    double x = (point.x() - offsetX) / renderedWidth;
+    double y = (point.y() - offsetY) / renderedHeight;
+    if (clamp) {
+        x = qBound(0.0, x, 1.0);
+        y = qBound(0.0, y, 1.0);
+    } else if (x < 0.0 || x > 1.0 || y < 0.0 || y > 1.0) {
+        return false;
+    }
+    nx = x;
+    ny = y;
+    return true;
+}
+
+void ViewerWindow::handleKeyPress(QKeyEvent *event)
+{
+    if (!m_controller) {
+        return;
+    }
+    const int key = event->key();
+    if (VirtualKeys::isModifierKey(key)) {
+        m_pressedKeys.insert(key);
+        if (!event->isAutoRepeat() && !m_downKeys.contains(key)) {
+            int vk = 0;
+            bool extended = false;
+            if (VirtualKeys::tryGetVirtualKey(key, event->modifiers(), vk, extended)
+                && m_controller->sendKey(vk, true, extended)) {
+                m_downKeys.insert(key, qMakePair(vk, extended));
+            }
+        }
+        return;
+    }
+
+    m_pressedKeys.insert(key);
+    bool ctrl = false;
+    bool alt = false;
+    bool win = false;
+    for (const int pressed : m_pressedKeys) {
+        ctrl = ctrl || VirtualKeys::isControlKey(pressed);
+        alt = alt || VirtualKeys::isAltKey(pressed);
+        win = win || VirtualKeys::isWindowsKey(pressed);
+    }
+    const bool shortcut = (ctrl && !alt) || (alt && !ctrl) || win;
+    const QString text = VirtualKeys::printableText(event->text());
+
+    if (!shortcut && !text.isEmpty()) {
+        m_controller->sendText(text);
+        return;
+    }
+
+    if (event->isAutoRepeat() || m_downKeys.contains(key)) {
+        return;
+    }
+    int vk = 0;
+    bool extended = false;
+    if (VirtualKeys::tryGetVirtualKey(key, event->modifiers(), vk, extended)
+        && m_controller->sendKey(vk, true, extended)) {
+        m_downKeys.insert(key, qMakePair(vk, extended));
+    }
+}
+
+void ViewerWindow::handleKeyRelease(QKeyEvent *event)
+{
+    const int key = event->key();
+    if (event->isAutoRepeat()) {
+        return;
+    }
+    m_pressedKeys.remove(key);
+    const auto it = m_downKeys.constFind(key);
+    if (it != m_downKeys.cend()) {
+        const int vk = it.value().first;
+        const bool extended = it.value().second;
+        m_downKeys.erase(it);
+        if (m_controller && m_controller->isConnected()) {
+            m_controller->sendKey(vk, false, extended);
+        }
+    }
+}
+
+bool ViewerWindow::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched != m_screen) {
+        return QDialog::eventFilter(watched, event);
+    }
+
+    switch (event->type()) {
+    case QEvent::InputMethod: {
+        auto *ime = static_cast<QInputMethodEvent *>(event);
+        if (controlActive() && !ime->commitString().isEmpty()) {
+            const QString text = VirtualKeys::printableText(ime->commitString());
+            if (!text.isEmpty()) {
+                m_controller->sendText(text);
+                return true;
+            }
+        }
+        return false;
+    }
+    case QEvent::KeyPress: {
+        auto *keyEvent = static_cast<QKeyEvent *>(event);
+        const int key = keyEvent->key();
+        if (key == Qt::Key_F9 || key == Qt::Key_F11) {
+            return false;
+        }
+        if (key == Qt::Key_Escape && isFullScreen()) {
+            if (!keyEvent->isAutoRepeat()) {
+                showNormal();
+                updateChatVisibility();
+                m_swallowEscapeRelease = true;
+            }
+            return true;
+        }
+        if (!controlActive()) {
+            // Keep Escape from closing the viewer through QDialog's reject shortcut.
+            return key == Qt::Key_Escape;
+        }
+        handleKeyPress(keyEvent);
+        return true;
+    }
+    case QEvent::KeyRelease: {
+        auto *keyEvent = static_cast<QKeyEvent *>(event);
+        const int key = keyEvent->key();
+        if (key == Qt::Key_F9 || key == Qt::Key_F11) {
+            return false;
+        }
+        if (key == Qt::Key_Escape && m_swallowEscapeRelease) {
+            m_swallowEscapeRelease = false;
+            return true;
+        }
+        if (!controlActive()) {
+            return key == Qt::Key_Escape;
+        }
+        handleKeyRelease(keyEvent);
+        return true;
+    }
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonDblClick:
+    case QEvent::MouseButtonRelease:
+    case QEvent::MouseMove:
+    case QEvent::Wheel:
+        break;
+    default:
+        return QDialog::eventFilter(watched, event);
+    }
+
+    if (event->type() == QEvent::MouseMove) {
+        auto *mouseEvent = static_cast<QMouseEvent *>(event);
+        if (!controlActive()) {
+            return false;
+        }
+        double nx = 0.0;
+        double ny = 0.0;
+        if (mapPoint(mouseEvent->position(), false, nx, ny)) {
+            m_lastNx = nx;
+            m_lastNy = ny;
+            m_controller->sendMouseMove(nx, ny);
+            return true;
+        }
+        return false;
+    }
+
+    if (event->type() == QEvent::Wheel) {
+        auto *wheelEvent = static_cast<QWheelEvent *>(event);
+        if (!controlActive()) {
+            return false;
+        }
+        // Accumulate high-resolution trackpad deltas until they form whole wheel notches.
+        m_wheelRemainder += wheelEvent->angleDelta().y();
+        const int notches = m_wheelRemainder > 0 ? m_wheelRemainder / 120
+                                                 : (m_wheelRemainder < 0 ? -((-m_wheelRemainder) / 120) : 0);
+        if (notches == 0) {
+            return true;
+        }
+        m_wheelRemainder -= notches * 120;
+        m_controller->sendMouseWheel(notches * 120);
+        return true;
+    }
+
+    auto *mouseEvent = static_cast<QMouseEvent *>(event);
+    if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick) {
+        m_screen->setFocus(Qt::MouseFocusReason);
+        if (!controlActive()) {
+            return true;
+        }
+        QString button;
+        if (mouseEvent->button() == Qt::LeftButton) {
+            button = QStringLiteral("left");
+        } else if (mouseEvent->button() == Qt::RightButton) {
+            button = QStringLiteral("right");
+        } else if (mouseEvent->button() == Qt::MiddleButton) {
+            button = QStringLiteral("middle");
+        }
+        double nx = m_lastNx;
+        double ny = m_lastNy;
+        if (!button.isEmpty() && mapPoint(mouseEvent->position(), true, nx, ny)) {
+            m_lastNx = nx;
+            m_lastNy = ny;
+            if (m_controller->sendMouseButton(button, true, nx, ny)) {
+                m_pressedButtons.insert(button);
+            }
+        }
+        return true;
+    }
+
+    // MouseButtonRelease
+    if (!controlActive()) {
+        m_pressedButtons.clear();
+        return true;
+    }
+    QString button;
+    if (mouseEvent->button() == Qt::LeftButton) {
+        button = QStringLiteral("left");
+    } else if (mouseEvent->button() == Qt::RightButton) {
+        button = QStringLiteral("right");
+    } else if (mouseEvent->button() == Qt::MiddleButton) {
+        button = QStringLiteral("middle");
+    }
+    double nx = m_lastNx;
+    double ny = m_lastNy;
+    if (!button.isEmpty() && mapPoint(mouseEvent->position(), true, nx, ny)) {
+        m_lastNx = nx;
+        m_lastNy = ny;
+        if (m_controller->sendMouseButton(button, false, nx, ny)) {
+            m_pressedButtons.remove(button);
+        }
+    }
+    return true;
+}
+
 void ViewerWindow::showFrame(const VideoFramePacket &frame)
 {
     if (frame.format == VideoFramePacket::kFormatJpeg && !frame.data.isEmpty()) {
@@ -335,6 +646,9 @@ void ViewerWindow::changeEvent(QEvent *event)
     QDialog::changeEvent(event);
     if (event->type() == QEvent::WindowStateChange) {
         updateChatVisibility();
+    } else if (event->type() == QEvent::ActivationChange && !isActiveWindow()) {
+        // Losing focus (e.g. Alt+Tab) must not leave keys or buttons stuck on the remote host.
+        releaseAllInput();
     }
 }
 
@@ -443,6 +757,8 @@ void ViewerWindow::toggleChat()
     updateChatVisibility();
     if (m_chatOpen && m_chatSide->isVisible()) {
         m_chat->focusInput();
+    } else if (m_screen) {
+        m_screen->setFocus(Qt::OtherFocusReason);
     }
 }
 
@@ -451,10 +767,13 @@ void ViewerWindow::updateChatVisibility()
     if (!m_chatSide || !m_chatButton) {
         return;
     }
+    const bool wasVisible = m_chatSide->isVisible();
     const bool visible = m_chatOpen && !isFullScreen();
     m_chatSide->setVisible(visible);
     if (visible) {
         m_chatUnread = 0;
+    } else if (wasVisible && m_screen) {
+        m_screen->setFocus(Qt::OtherFocusReason);
     }
     m_chatButton->setChecked(m_chatOpen);
     updateChatButton();

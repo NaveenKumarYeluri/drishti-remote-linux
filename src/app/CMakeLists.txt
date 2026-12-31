@@ -12,6 +12,8 @@ add_executable(DrishtiRemote
     chat_panel.cpp
     host_chat_dialog.h
     host_chat_dialog.cpp
+    services/virtual_keys.h
+    services/virtual_keys.cpp
     styles/chip.h
     styles/chip.cpp
     styles/icons.h

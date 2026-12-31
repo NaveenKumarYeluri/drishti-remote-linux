@@ -2,14 +2,18 @@
 
 #include <QDialog>
 #include <QFutureWatcher>
+#include <QHash>
 #include <QImage>
 #include <QPointer>
+#include <QSet>
 #include <QString>
 
 class QComboBox;
 class QEvent;
+class QKeyEvent;
 class QLabel;
 class QPushButton;
+class QShowEvent;
 class QWidget;
 
 namespace drishti {
@@ -28,14 +32,17 @@ class ViewerWindow : public QDialog {
 public:
     explicit ViewerWindow(const ControllerSessionInfo &info, ControllerService *controller,
                           QWidget *parent = nullptr);
+    ~ViewerWindow() override;
     void showFrame(const VideoFramePacket &frame);
 
     /// Plain-text connection diagnostics, also copied by clicking the stats chip.
     QString diagnosticsText() const;
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void changeEvent(QEvent *event) override;
+    void showEvent(QShowEvent *event) override;
 
 private:
     void decodeNextFrame();
@@ -49,6 +56,13 @@ private:
     void updateChatVisibility();
     void updateChatButton();
     void sendChatMessage(const QString &text);
+    bool controlActive() const;
+    void handleKeyPress(QKeyEvent *event);
+    void handleKeyRelease(QKeyEvent *event);
+    bool mapPoint(const QPointF &point, bool clamp, double &nx, double &ny) const;
+    void releaseKeys();
+    void releaseMouseButtons();
+    void releaseAllInput();
 
     QPointer<ControllerService> m_controller;
     QString m_hostName;
@@ -64,6 +78,13 @@ private:
     ChatPanel *m_chat = nullptr;
     bool m_chatOpen = false;
     int m_chatUnread = 0;
+    QSet<int> m_pressedKeys;
+    QHash<int, QPair<int, bool>> m_downKeys;
+    QSet<QString> m_pressedButtons;
+    double m_lastNx = 0.0;
+    double m_lastNy = 0.0;
+    int m_wheelRemainder = 0;
+    bool m_swallowEscapeRelease = false;
     QLabel *m_screen = nullptr;
     QImage m_image;
     QFutureWatcher<QImage> m_decoder;

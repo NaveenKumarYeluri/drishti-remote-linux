@@ -39,6 +39,8 @@ public:
     virtual void mouseWheel(int delta) = 0;
     virtual void key(int virtualKey, bool down, bool extended) = 0;
     virtual void text(const QString &value) = 0;
+    /// Releases any keys still held when a session ends so they do not stick on the host.
+    virtual void releaseAll() {}
 };
 
 /// Clipboard abstraction: plain text, PNG images, and copied file paths.

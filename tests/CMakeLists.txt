@@ -13,6 +13,8 @@ set_tests_properties(crypto_protocol PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=off
 
 add_executable(drishti_core_tests
     tst_core.cpp
+    ../src/app/services/virtual_keys.cpp
+    ../src/app/services/virtual_keys.h
 )
 target_link_libraries(drishti_core_tests PRIVATE drishti_core Qt6::Test Qt6::Network)
 target_compile_options(drishti_core_tests PRIVATE -Wall -Wextra -Wpedantic)
