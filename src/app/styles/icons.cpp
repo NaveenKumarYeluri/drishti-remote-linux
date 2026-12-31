@@ -128,6 +128,30 @@ QPainterPath glyphPath(Icons::Name name)
         p.lineTo(8, 20.5);
         p.lineTo(12.5, 16.5);
         break;
+    case Icons::Name::File: // folder/files
+        p.moveTo(3.5, 6.5);
+        p.lineTo(3.5, 19);
+        p.quadTo(3.5, 20.5, 5, 20.5);
+        p.lineTo(19, 20.5);
+        p.quadTo(20.5, 20.5, 20.5, 19);
+        p.lineTo(20.5, 9.5);
+        p.quadTo(20.5, 8, 19, 8);
+        p.lineTo(11.5, 8);
+        p.lineTo(9.5, 5.5);
+        p.lineTo(5, 5.5);
+        p.quadTo(3.5, 5.5, 3.5, 6.5);
+        break;
+    case Icons::Name::Send: // upload arrow
+        p.moveTo(12, 16);
+        p.lineTo(12, 4.5);
+        p.moveTo(7.5, 9);
+        p.lineTo(12, 4.5);
+        p.lineTo(16.5, 9);
+        p.moveTo(4.5, 15.5);
+        p.lineTo(4.5, 19.5);
+        p.lineTo(19.5, 19.5);
+        p.lineTo(19.5, 15.5);
+        break;
     case Icons::Name::Info:
         p.addEllipse(QRectF(4, 4, 16, 16));
         p.moveTo(12, 11);

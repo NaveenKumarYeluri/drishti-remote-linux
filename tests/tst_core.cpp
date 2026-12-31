@@ -1006,6 +1006,49 @@ private slots:
         QVERIFY(QFile::exists(receivedPath));
         QCOMPARE(QFileInfo(receivedPath).size(), 70000);
 
+        // Pausing an outgoing send stops chunks until resumed.
+        const QString pausedPath = tempDir.filePath(QStringLiteral("Ananya-paused.bin"));
+        {
+            QFile f(pausedPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QByteArray(256 * 1024, 'p'));
+        }
+        const int receivedBeforePause = fileReceivedSpy.count();
+        QVERIFY2(controller.sendFile(pausedPath, &fileError), qPrintable(fileError));
+        QVERIFY(controller.setFileSendPaused(true));
+        QVERIFY(controller.isFileSendPaused());
+        QVERIFY(controller.isFileSendActive());
+        QTest::qWait(150);
+        QCOMPARE(fileReceivedSpy.count(), receivedBeforePause);
+        QVERIFY(controller.setFileSendPaused(false));
+        QTRY_COMPARE_WITH_TIMEOUT(fileReceivedSpy.count(), receivedBeforePause + 1, 5000);
+        QVERIFY(!controller.isFileSendPaused());
+        QVERIFY(!controller.isFileSendActive());
+
+        // Cancelling an active send notifies the host and clears the outgoing state.
+        const QString cancelPath = tempDir.filePath(QStringLiteral("Kabir-cancel.bin"));
+        {
+            QFile f(cancelPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QByteArray(256 * 1024, 'k'));
+        }
+        QSignalSpy sendFinishedSpy(&controller, &ControllerService::fileSendFinished);
+        QVERIFY2(controller.sendFile(cancelPath, &fileError), qPrintable(fileError));
+        QVERIFY(controller.setFileSendPaused(true));
+        QTest::qWait(100);
+        QCOMPARE(fileReceivedSpy.count(), receivedBeforePause + 1);
+        QVERIFY2(controller.cancelFileSend(&fileError), qPrintable(fileError));
+        QTRY_COMPARE_WITH_TIMEOUT(sendFinishedSpy.count(), 1, 2000);
+        QCOMPARE(sendFinishedSpy.at(0).at(0).toString(), QStringLiteral("Kabir-cancel.bin"));
+        QCOMPARE(sendFinishedSpy.at(0).at(1).toBool(), false);
+        QVERIFY(sendFinishedSpy.at(0).at(2).toString().contains(QStringLiteral("cancel"), Qt::CaseInsensitive));
+        QCOMPARE(fileReceivedSpy.count(), receivedBeforePause + 1);
+        QVERIFY(!controller.isFileSendActive());
+        QVERIFY(!controller.cancelFileSend(&fileError));
+        // Retrying the same file after cancellation succeeds.
+        QVERIFY2(controller.sendFile(cancelPath, &fileError), qPrintable(fileError));
+        QTRY_COMPARE_WITH_TIMEOUT(fileReceivedSpy.count(), receivedBeforePause + 2, 5000);
+
         // Host -> controller file offer with accept.
         const QString hostFilePath = tempDir.filePath(QStringLiteral("Meera-photo.bin"));
         {
@@ -1016,6 +1059,8 @@ private slots:
         QSignalSpy offerSpy(&controller, &ControllerService::hostFileOfferReceived);
         QSignalSpy controllerReceivedSpy(&controller, &ControllerService::fileReceived);
         QSignalSpy hostSendDoneSpy(&host, &HostService::sessionHostFileSendFinished);
+        QSignalSpy hostProgressSpy(&controller, &ControllerService::hostFileProgress);
+        QSignalSpy hostReceiveFinishedSpy(&controller, &ControllerService::hostFileReceiveFinished);
         QVERIFY2(host.sendFile(sessionId, hostFilePath, &fileError), qPrintable(fileError));
         QTRY_COMPARE_WITH_TIMEOUT(offerSpy.count(), 1, 3000);
         const auto offer = qvariant_cast<HostFileOffer>(offerSpy.at(0).at(0));
@@ -1026,6 +1071,34 @@ private slots:
         QVERIFY(QFile::exists(cPath));
         QCOMPARE(QFileInfo(cPath).size(), 90000);
         QTRY_VERIFY_WITH_TIMEOUT(hostSendDoneSpy.count() >= 1, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(hostProgressSpy.count() >= 2, 2000);
+        QCOMPARE(hostProgressSpy.last().at(2).toLongLong(), 90000);
+        QTRY_COMPARE_WITH_TIMEOUT(hostReceiveFinishedSpy.count(), 1, 2000);
+        QCOMPARE(hostReceiveFinishedSpy.at(0).at(1).toString(), QStringLiteral("Meera-photo.bin"));
+        QCOMPARE(hostReceiveFinishedSpy.at(0).at(2).toString(), cPath);
+        QCOMPARE(hostReceiveFinishedSpy.at(0).at(3).toBool(), true);
+        QCOMPARE(hostReceiveFinishedSpy.at(0).at(4).toBool(), false);
+
+        // Declining a host file offer returns a clear rejection and no received file.
+        const QString declinedPath = tempDir.filePath(QStringLiteral("Nisha-declined.bin"));
+        {
+            QFile f(declinedPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QByteArray(1000, 'n'));
+        }
+        QVERIFY2(host.sendFile(sessionId, declinedPath, &fileError), qPrintable(fileError));
+        QTRY_COMPARE_WITH_TIMEOUT(offerSpy.count(), 2, 3000);
+        const auto declinedOffer = qvariant_cast<HostFileOffer>(offerSpy.at(1).at(0));
+        QCOMPARE(declinedOffer.fileName, QStringLiteral("Nisha-declined.bin"));
+        const int receivedBeforeDecline = controllerReceivedSpy.count();
+        const int sendDoneBeforeDecline = hostSendDoneSpy.count();
+        QVERIFY(controller.respondToHostFileOffer(declinedOffer.transferId, false, &fileError));
+        QTRY_VERIFY_WITH_TIMEOUT(hostSendDoneSpy.count() > sendDoneBeforeDecline, 3000);
+        QCOMPARE(hostSendDoneSpy.last().at(1).toString(), QStringLiteral("Nisha-declined.bin"));
+        QCOMPARE(hostSendDoneSpy.last().at(2).toBool(), false);
+        QVERIFY(hostSendDoneSpy.last().at(3).toString().contains(QStringLiteral("declined")));
+        QCOMPARE(controllerReceivedSpy.count(), receivedBeforeDecline);
+        QVERIFY(controller.pendingHostFileOffers().isEmpty());
 
         // Host -> controller clipboard file batch is accepted automatically and applied to the clipboard.
         const QString hostClip1 = tempDir.filePath(QStringLiteral("Lakshmi-notes.txt"));

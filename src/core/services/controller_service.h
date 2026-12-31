@@ -79,6 +79,12 @@ public:
     bool sendFile(const QString &filePath, QString *error = nullptr);
     /// Sends copied files to the host clipboard as one clipboard batch.
     bool sendClipboardFiles(const QStringList &files, QString *error = nullptr);
+    /// Pauses or resumes the active regular file send between chunks.
+    bool setFileSendPaused(bool paused);
+    bool isFileSendPaused() const;
+    bool isFileSendActive() const { return m_outgoing.active; }
+    /// Cancels the active outgoing file transfer; the host preserves a resumable partial.
+    bool cancelFileSend(QString *error = nullptr);
 
     // Host file offers (host -> controller)
     QList<HostFileOffer> pendingHostFileOffers() const;
@@ -99,8 +105,12 @@ signals:
     void notice(const QString &message);
     void hostFileOffersChanged();
     void hostFileOfferReceived(const drishti::HostFileOffer &offer);
-    void fileProgress(const QString &transferId, qint64 bytes, qint64 total);
+    void fileSendProgress(const QString &transferId, qint64 bytes, qint64 total);
+    void hostFileProgress(const QString &transferId, const QString &fileName, qint64 bytes, qint64 total,
+                          bool resumed);
     void fileReceived(const QString &path);
+    void hostFileReceiveFinished(const QString &transferId, const QString &fileName, const QString &path,
+                                 bool ok, bool canceled, const QString &message);
     void fileSendFinished(const QString &fileName, bool ok, const QString &message);
 
 private slots:
@@ -137,6 +147,7 @@ private:
     };
     struct OutgoingFile {
         bool active = false;
+        bool paused = false;
         bool clipboardBatch = false;
         QString clipboardGroup;
         bool clipboardLast = false;
@@ -167,6 +178,7 @@ private:
     void finishHostOffer(const QString &transferId, bool accepted, const QString &message);
     void clearOutgoing(const QString &message, bool ok);
     void clearIncoming();
+    void failIncomingHostFile(const QString &message, bool canceled);
     void applyRemoteText(const QString &text);
     void applyRemoteImage(const QByteArray &png);
     void applyRemoteFiles(const QStringList &paths);

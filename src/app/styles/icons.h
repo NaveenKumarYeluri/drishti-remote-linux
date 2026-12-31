@@ -23,6 +23,8 @@ public:
         Monitor,
         Globe,
         Chat,
+        File,
+        Send,
         Info,
         Warning,
     };

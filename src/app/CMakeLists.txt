@@ -10,6 +10,8 @@ add_executable(DrishtiRemote
     viewer_window.cpp
     chat_panel.h
     chat_panel.cpp
+    file_transfer_panel.h
+    file_transfer_panel.cpp
     host_chat_dialog.h
     host_chat_dialog.cpp
     services/virtual_keys.h

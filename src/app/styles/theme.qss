@@ -429,6 +429,39 @@ QLabel#noticeText {
     font-size: 13px;
 }
 
+QFrame#viewerProgressBox {
+    background-color: @appBackground@;
+    border: 1px solid @cardBorder@;
+    border-radius: 8px;
+}
+
+QFrame#offerBanner {
+    background-color: @surface@;
+    border: 1px solid @cardBorder@;
+    border-radius: 12px;
+}
+
+QLabel#offerTitle {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+QWidget#sideTabs {
+    background-color: @surface@;
+    border-bottom: 1px solid @cardBorder@;
+}
+
+QWidget#fileSection {
+    background-color: @surface@;
+    border-bottom: 1px solid @cardBorder@;
+}
+
+QLabel#fileHistoryHeadline {
+    font-size: 13px;
+    font-weight: 600;
+    color: @textPrimary@;
+}
+
 /* ---------- Chat ---------- */
 QDialog#hostChat, QDialog#editDeviceDialog {
     background-color: @appBackground@;

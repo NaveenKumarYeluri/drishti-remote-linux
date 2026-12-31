@@ -8,7 +8,7 @@ Last updated: 2026-12-31
 
 **Drishti Remote — Linux edition** (दृष्टि = "vision/sight") is the Linux port of the open-source remote desktop application Drishti Remote.
 
-- **Now:** Qt Widgets controller with remote mouse/keyboard control and an opt-in view-only toggle, address book and session history, encrypted in-session chat, clipboard sync for text/images/copied files in both directions, and opt-in attended X11 hosting (XTest control, or view-only fallback when input injection is unavailable) over direct TCP or shared relay, plus the self-hosted relay. Interactive cross-edition verification is pending.
+- **Now:** Qt Widgets controller with remote mouse/keyboard control and an opt-in view-only toggle, address book and session history, encrypted in-session chat, clipboard sync for text/images/copied files in both directions, viewer file transfer (queued sends with drag-and-drop, host offer Receive/Decline with session auto-accept, progress, pause/cancel/retry, shared-file history), and opt-in attended X11 hosting (XTest control, or view-only fallback when input injection is unavailable) over direct TCP or shared relay, plus the self-hosted relay. Interactive cross-edition verification is pending.
 - **Interoperability (hard requirement):** wire-compatible with the Windows edition (`https://github.com/NaveenKumarYeluri/drishti-remote`, .NET 11 + Avalonia) — same protocol v1, same 9-digit device IDs, same relay server, Linux ⇄ Windows sessions in both directions.
 - **Derivation:** the protocol design, relay behavior, feature set, tests structure, branding, and docs are adapted from the upstream Windows edition (AGPL-3.0-or-later). All C++ code in this repo is a from-scratch implementation of the same wire protocol; the Linux platform layer, packaging, scripts, and CI are new. See [NOTICE.md](NOTICE.md).
 - **License:** GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later).
@@ -113,7 +113,7 @@ The architecture mirrors the upstream Windows edition ([docs/ARCHITECTURE.md](do
 - Transports: direct TCP (1-byte kind + 4-byte big-endian length + payload, port 47821), relay WebSockets (`/ws/host`, `/ws/control`, port 47800), reliable UDP (`DRU1`) for direct P2P with relay fallback before the SRP handshake.
 - Handshake: SRP-6a (RFC 3526 group 14, SHA-256, identity `drishti`), then AES-256-GCM with directional HKDF keys and counter nonces. Plaintext packets: `[kind:1][payload]` — 1 video, 2 control JSON, 3 clipboard text, 4 file chunk, 5 clipboard image, 6 audio.
 - Host service: direct listener, LAN discovery (UDP 47825), relay loop with backoff, 5-minute OTP rotation, consent prompts (60 s, Deny default), per-session runners with view-only enforcement, XTest input injection (view-only fallback when unavailable), clipboard polling (~700 ms) for text/images/copied files, audio forwarding, host→controller file transfer.
-- Controller service: connect (direct/relay), handshake, viewer events, input/clipboard/file/chat helpers (chat stays available in view-only), view-only local enforcement, host-file offers with Receive/Decline (60 s timeout), automatic clipboard file batches with per-group limits and echo suppression. The app passes `LinuxClipboard` to both host and controller, shows viewer notices for clipboard files/errors, and marks copied diagnostics as already seen. The Qt viewer forwards keyboard/mouse/wheel/text over the letterboxed screen surface, maps Qt keys to Windows VKs (`src/app/services/virtual_keys`), and releases all held inputs on focus loss, chat focus, or close.
+- Controller service: connect (direct/relay), handshake, viewer events, input/clipboard/file/chat helpers (chat stays available in view-only), view-only local enforcement, outgoing file pause/resume/cancel (`setFileSendPaused`, `cancelFileSend`), host-file offers with Receive/Decline (60 s timeout) and progress/completion/cancel events, automatic clipboard file batches with per-group limits and echo suppression. The app passes `LinuxClipboard` to both host and controller, shows viewer notices for clipboard files/errors, and marks copied diagnostics as already seen. The Qt viewer forwards keyboard/mouse/wheel/text over the letterboxed screen surface, maps Qt keys to Windows VKs (`src/app/services/virtual_keys`), and releases all held inputs on focus loss, chat focus, or close. `ViewerWindow` owns the shared right-side pane (Chat and Files tabs via `FileTransferPanel`), the top-of-screen host offer banner, compact transfer progress, drag-and-drop/multi-select send queue, and shared-file history.
 
 ### C++/Qt implementation model (differs from upstream's async/await)
 
@@ -210,7 +210,8 @@ ctest --test-dir build --output-on-failure
 - [x] Encrypted in-session chat in the viewer side panel and host chat window
 - [x] Address book (search, groups, favorites, per-device relay override) and clearable session history
 - [x] Clipboard sync wiring for text, images, and copied files in both directions, with viewer notices and diagnostics-copy suppression
-- [ ] File transfer, audio and recording UI
+- [x] Viewer file transfer UI: Send file (multi-select/drag-and-drop), host offer banner with Receive/Decline and session auto-accept, compact and side-panel progress, Pause/Resume/Cancel/Retry/Dismiss, shared-file history, and viewer notices
+- [ ] Audio playback/mute and recording UI
 - [ ] Diagnostics, local relay controls, autostart and updater UI
 
 ### Phase 5 — Packaging, CI, docs, release

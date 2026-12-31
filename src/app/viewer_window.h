@@ -4,25 +4,34 @@
 #include <QFutureWatcher>
 #include <QHash>
 #include <QImage>
+#include <QList>
 #include <QPointer>
 #include <QSet>
 #include <QString>
+#include <QStringList>
 
+class QCheckBox;
 class QComboBox;
+class QDragEnterEvent;
+class QDropEvent;
 class QEvent;
 class QFrame;
 class QKeyEvent;
 class QLabel;
 class QPushButton;
 class QShowEvent;
+class QStackedWidget;
 class QWidget;
 
 namespace drishti {
 
 class ControllerService;
 struct ControllerSessionInfo;
+struct HostFileOffer;
 struct VideoFramePacket;
 class ChatPanel;
+class FileProgressRow;
+class FileTransferPanel;
 
 /// Remote screen viewer, laid out like the Windows edition: a toolbar with the host identity,
 /// display and stream-quality selectors, copyable diagnostics, fullscreen and disconnect, with
@@ -41,11 +50,15 @@ public:
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void changeEvent(QEvent *event) override;
     void showEvent(QShowEvent *event) override;
 
 private:
+    enum class SideTab { Chat, Files };
+
     void decodeNextFrame();
     void refreshImage();
     void updateStats();
@@ -56,9 +69,44 @@ private:
     void showNotice(const QString &text);
     void positionNotice();
     void toggleChat();
-    void updateChatVisibility();
+    void toggleFiles();
+    void showSideTab(SideTab tab);
+    void closeSide();
+    void updateSideVisibility();
+    void updateSideTabs();
     void updateChatButton();
+    void updateFilesButton();
     void sendChatMessage(const QString &text);
+
+    // File transfer: controller -> host send queue, host offers and shared-file history.
+    bool canSendFiles() const;
+    void chooseFilesToSend();
+    void sendFiles(const QStringList &paths);
+    void startNextSend();
+    void completeCurrentSend(const QString &fileName, bool ok, const QString &message);
+    void finishSendQueue(bool canceled);
+    void onFileSendProgress(const QString &transferId, qint64 bytes, qint64 total);
+    void onFileSendFinished(const QString &fileName, bool ok, const QString &message);
+    void togglePauseSend();
+    void cancelSend();
+    void retrySend();
+    void dismissSend();
+    void updateSendControls();
+    void updateOutgoingProgressUi(bool visible, int percent, const QString &text);
+    void updateIncomingProgressUi(bool visible, int percent, const QString &text);
+    void updateCompactProgress();
+    void onHostFileOffered(const HostFileOffer &offer);
+    void syncHostOffer();
+    void acceptHostOffer();
+    void declineHostOffer();
+    void clearOfferUi();
+    void onHostFileProgress(const QString &transferId, const QString &fileName, qint64 bytes, qint64 total,
+                            bool resumed);
+    void onHostFileReceiveFinished(const QString &transferId, const QString &fileName, const QString &path,
+                                   bool ok, bool canceled, const QString &message);
+    void positionOfferBanner();
+    void addFileHistory(const QString &direction, const QString &fileName, const QString &status,
+                        const QString &detail);
     bool controlActive() const;
     void handleKeyPress(QKeyEvent *event);
     void handleKeyRelease(QKeyEvent *event);
@@ -76,11 +124,59 @@ private:
     QComboBox *m_displays = nullptr;
     QComboBox *m_presets = nullptr;
     QPushButton *m_stats = nullptr;
+    QPushButton *m_sendFileButton = nullptr;
+    QPushButton *m_filesButton = nullptr;
     QPushButton *m_chatButton = nullptr;
+    QFrame *m_progressBox = nullptr;
+    FileProgressRow *m_compactOutgoing = nullptr;
+    FileProgressRow *m_compactIncoming = nullptr;
     QWidget *m_chatSide = nullptr;
+    QLabel *m_sideTitle = nullptr;
+    QPushButton *m_chatTabButton = nullptr;
+    QPushButton *m_filesTabButton = nullptr;
+    QStackedWidget *m_sideStack = nullptr;
+    QWidget *m_chatPage = nullptr;
     ChatPanel *m_chat = nullptr;
-    bool m_chatOpen = false;
+    FileTransferPanel *m_filesPanel = nullptr;
+    bool m_sideOpen = false;
+    SideTab m_sideTab = SideTab::Chat;
     int m_chatUnread = 0;
+    bool m_supportsFileTransfer = false;
+
+    bool m_sending = false;
+    bool m_sendPaused = false;
+    bool m_cancelRequested = false;
+    int m_sendAttempt = 0;
+    int m_sendTotal = 0;
+    int m_sendDone = 0;
+    int m_sendFailed = 0;
+    int m_sendOrdinal = 0;
+    QStringList m_sendQueue;
+    QStringList m_failedSendPaths;
+    QString m_currentSendPath;
+    QString m_currentSendName;
+    QString m_sendFirstError;
+    QString m_lastSentName;
+
+    bool m_hasOutgoingProgress = false;
+    int m_outgoingPercent = 0;
+    qint64 m_outgoingBytes = 0;
+    qint64 m_outgoingTotal = 0;
+    QString m_outgoingText;
+    bool m_hasIncomingProgress = false;
+    int m_incomingPercent = 0;
+    QString m_incomingText;
+    bool m_incomingResumed = false;
+
+    QFrame *m_offerBanner = nullptr;
+    QLabel *m_offerLabel = nullptr;
+    QCheckBox *m_autoAcceptOffer = nullptr;
+    QString m_pendingOfferId;
+    QString m_pendingOfferName;
+    qint64 m_pendingOfferSize = 0;
+    qint64 m_pendingOfferResumeOffset = 0;
+    bool m_autoAcceptOffers = false;
+    bool m_respondingOffer = false;
     QSet<int> m_pressedKeys;
     QHash<int, QPair<int, bool>> m_downKeys;
     QSet<QString> m_pressedButtons;

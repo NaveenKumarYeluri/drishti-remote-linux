@@ -433,8 +433,10 @@ void ControllerService::handleControl(const ControlMessage &message)
                 return;
             }
             m_outgoing.offset = offset;
-            m_outgoingTimer->start();
-            onOutgoingTick();
+            if (!m_outgoing.paused) {
+                m_outgoingTimer->start();
+                onOutgoingTick();
+            }
         }
         return;
     }
@@ -470,7 +472,9 @@ void ControllerService::handleControl(const ControlMessage &message)
     }
     if (type == QLatin1String(ControlTypes::kHostFileError)) {
         if (m_incoming.active && m_incoming.transferId == canonicalGuid(message.transferId)) {
-            clearIncoming();
+            failIncomingHostFile(message.message.isEmpty() ? QStringLiteral("This PC could not save the file.")
+                                                           : message.message,
+                                  false);
         }
         finishHostOffer(message.transferId, false, message.message);
         return;
@@ -853,6 +857,54 @@ bool ControllerService::sendClipboardFiles(const QStringList &files, QString *er
     return true;
 }
 
+bool ControllerService::setFileSendPaused(bool paused)
+{
+    if (!m_outgoing.active || m_outgoing.clipboardBatch) {
+        return false;
+    }
+    if (m_outgoing.paused == paused) {
+        return true;
+    }
+    m_outgoing.paused = paused;
+    if (paused) {
+        m_outgoingTimer->stop();
+    } else if (!m_session || m_session->isClosed()) {
+        return false;
+    } else if (m_outgoing.offset < m_outgoing.fileSize) {
+        m_outgoingTimer->start();
+        onOutgoingTick();
+    }
+    return true;
+}
+
+bool ControllerService::isFileSendPaused() const
+{
+    return m_outgoing.active && m_outgoing.paused;
+}
+
+bool ControllerService::cancelFileSend(QString *error)
+{
+    if (!m_outgoing.active) {
+        if (error) {
+            *error = QStringLiteral("No file transfer is active.");
+        }
+        return false;
+    }
+    ControlMessage cancel;
+    cancel.type = QString::fromLatin1(ControlTypes::kFileCancel);
+    cancel.transferId = m_outgoing.transferId;
+    sendControl(cancel);
+    const bool clipboardBatch = m_outgoing.clipboardBatch;
+    if (clipboardBatch) {
+        m_clipboardFileQueue.clear();
+        m_clipboardFileGroup.clear();
+        clearOutgoing(QStringLiteral("File transfer canceled."), false);
+        return true;
+    }
+    clearOutgoing(QStringLiteral("Transfer canceled."), false);
+    return true;
+}
+
 bool ControllerService::startNextClipboardFile(QString *error)
 {
     if (m_clipboardFileQueue.isEmpty()) {
@@ -947,7 +999,7 @@ bool ControllerService::sendFileInternal(const QString &filePath, const QString 
 
 void ControllerService::onOutgoingTick()
 {
-    if (!m_outgoing.active || !m_session || m_session->isClosed()) {
+    if (!m_outgoing.active || m_outgoing.paused || !m_session || m_session->isClosed()) {
         return;
     }
     for (int i = 0; i < 16; ++i) {
@@ -969,7 +1021,7 @@ void ControllerService::onOutgoingTick()
         }
         m_outgoing.offset += data.size();
         if (!m_outgoing.clipboardBatch) {
-            emit fileProgress(m_outgoing.transferId, m_outgoing.offset, m_outgoing.fileSize);
+            emit fileSendProgress(m_outgoing.transferId, m_outgoing.offset, m_outgoing.fileSize);
         }
     }
     if (m_outgoing.offset >= m_outgoing.fileSize) {
@@ -1078,6 +1130,9 @@ bool ControllerService::startIncomingHostFile(const HostFileOffer &offer, bool c
             *error = QStringLiteral("The connection was lost.");
         }
         return false;
+    }
+    if (!clipboardBatch) {
+        emit hostFileProgress(m_incoming.transferId, m_incoming.fileName, 0, m_incoming.expectedSize, false);
     }
     return true;
 }
@@ -1262,6 +1317,7 @@ bool ControllerService::respondToHostFileOffer(const QString &transferId, bool a
         ControlMessage reject;
         reject.type = QString::fromLatin1(ControlTypes::kHostFileReject);
         reject.transferId = offer.transferId;
+        reject.message = QStringLiteral("The file offer was declined.");
         sendControl(reject);
         emit hostFileOffersChanged();
         return true;
@@ -1286,21 +1342,29 @@ void ControllerService::handleFileChunk(const FileChunkPacket &chunk)
     if (chunk.offset != m_incoming.bytesWritten || chunk.data.isEmpty()
         || chunk.data.size() > FileTransferRules::kChunkSize
         || m_incoming.bytesWritten + chunk.data.size() > m_incoming.expectedSize) {
+        const QString message = QStringLiteral("Invalid file chunk.");
         ControlMessage err;
         err.type = QString::fromLatin1(ControlTypes::kHostFileError);
         err.transferId = m_incoming.transferId;
-        err.message = QStringLiteral("Invalid file chunk.");
+        err.message = message;
         sendControl(err);
-        clearIncoming();
+        failIncomingHostFile(message, false);
         return;
     }
     if (m_incoming.file->write(chunk.data) != chunk.data.size()) {
-        clearIncoming();
+        const QString message = QStringLiteral("This PC could not save the file.");
+        ControlMessage err;
+        err.type = QString::fromLatin1(ControlTypes::kHostFileError);
+        err.transferId = m_incoming.transferId;
+        err.message = message;
+        sendControl(err);
+        failIncomingHostFile(message, false);
         return;
     }
     m_incoming.bytesWritten += chunk.data.size();
     if (!m_incoming.clipboardBatch) {
-        emit fileProgress(m_incoming.transferId, m_incoming.bytesWritten, m_incoming.expectedSize);
+        emit hostFileProgress(m_incoming.transferId, m_incoming.fileName, m_incoming.bytesWritten,
+                              m_incoming.expectedSize, false);
     }
 }
 
@@ -1310,30 +1374,39 @@ void ControllerService::handleHostFileComplete(const ControlMessage &message)
         return;
     }
     if (m_incoming.bytesWritten != m_incoming.expectedSize) {
+        const QString message = QStringLiteral("The received file was incomplete.");
         ControlMessage err;
         err.type = QString::fromLatin1(ControlTypes::kHostFileError);
         err.transferId = m_incoming.transferId;
         err.message = QStringLiteral("File size did not match the announcement.");
         sendControl(err);
-        clearIncoming();
+        failIncomingHostFile(message, false);
         return;
     }
     m_incoming.file->flush();
     m_incoming.file->close();
     const QString finalPath = uniqueFinalPath(receiveDirectory(), m_incoming.fileName);
     if (!QFile::rename(m_incoming.partialPath, finalPath)) {
-        clearIncoming();
+        const QString message = QStringLiteral("This PC could not finish saving the file.");
+        ControlMessage err;
+        err.type = QString::fromLatin1(ControlTypes::kHostFileError);
+        err.transferId = m_incoming.transferId;
+        err.message = message;
+        sendControl(err);
+        failIncomingHostFile(message, false);
         return;
     }
     const QString transferId = m_incoming.transferId;
+    const QString incomingName = m_incoming.fileName;
     const bool clipboardBatch = m_incoming.clipboardBatch;
     const bool clipboardLast = m_incoming.clipboardLast;
     const QString clipboardGroup = m_incoming.clipboardGroup;
+    qint64 incomingSize = m_incoming.expectedSize;
     QStringList clipboardFiles;
     if (clipboardBatch) {
         HostClipboardGroup &batch = m_hostClipboardGroups[clipboardGroup];
         batch.paths.append(finalPath);
-        batch.totalBytes += m_incoming.expectedSize;
+        batch.totalBytes += incomingSize;
         if (clipboardLast) {
             clipboardFiles = batch.paths;
             m_hostClipboardGroups.remove(clipboardGroup);
@@ -1351,14 +1424,19 @@ void ControllerService::handleHostFileComplete(const ControlMessage &message)
             emit clipboardFilesReceived(clipboardFiles);
         }
     } else {
+        emit hostFileProgress(transferId, incomingName, incomingSize, incomingSize, false);
         emit fileReceived(finalPath);
+        emit hostFileReceiveFinished(transferId, QFileInfo(finalPath).fileName(), finalPath, true, false,
+                                     QString());
     }
 }
 
 void ControllerService::handleHostFileCancel(const ControlMessage &message)
 {
     if (m_incoming.active && canonicalGuid(message.transferId) == m_incoming.transferId) {
-        clearIncoming();
+        failIncomingHostFile(message.message.isEmpty() ? QStringLiteral("The file transfer was canceled.")
+                                                        : message.message,
+                             true);
     }
     finishHostOffer(message.transferId, false, message.message);
 }
@@ -1378,6 +1456,20 @@ void ControllerService::clearIncoming()
         QFile::remove(m_incoming.partialPath);
     }
     m_incoming = IncomingHostFile {};
+}
+
+void ControllerService::failIncomingHostFile(const QString &message, bool canceled)
+{
+    if (!m_incoming.active) {
+        return;
+    }
+    const QString transferId = m_incoming.transferId;
+    const QString fileName = m_incoming.fileName;
+    const bool clipboardBatch = m_incoming.clipboardBatch;
+    clearIncoming();
+    if (!clipboardBatch) {
+        emit hostFileReceiveFinished(transferId, fileName, QString(), false, canceled, message);
+    }
 }
 
 } // namespace drishti
