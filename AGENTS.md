@@ -8,7 +8,7 @@ Last updated: 2027-01-01
 
 **Drishti Remote — Linux edition** (दृष्टि = "vision/sight") is the Linux port of the open-source remote desktop application Drishti Remote.
 
-- **Now:** Qt Widgets controller with remote mouse/keyboard control and an opt-in view-only toggle, address book and session history, encrypted in-session chat, clipboard sync for text/images/copied files in both directions, viewer file transfer (queued sends with drag-and-drop, host offer Receive/Decline with session auto-accept, progress, pause/cancel/retry, shared-file history), remote system-audio playback with Mute/Unmute, local session recording and playback (`.drishtirec`, Record/Stop + `REC mm:ss`, Recordings page with confirmed delete and 1–500 list limit, built-in playback window), rotating privacy-safe logs with diagnostic export, Start at login XDG autostart, in-app local relay controls, SHA-256-verified GitHub Releases updates with explicit Restart and install, and opt-in attended X11 hosting (XTest control, or view-only fallback when input injection is unavailable, plus opt-in system-audio sharing) over direct TCP or shared relay, plus the self-hosted relay, and self-contained Linux release assets (bundled-libraries tarball and AppImage with desktop entry/icons and tag-stamped versions). Interactive cross-edition verification and end-to-end verification of published release assets are pending.
+- **Now:** Qt Widgets controller with remote mouse/keyboard control and an opt-in view-only toggle, address book and session history, encrypted in-session chat, clipboard sync for text/images/copied files in both directions, viewer file transfer (queued sends with drag-and-drop, host offer Receive/Decline with session auto-accept, progress, pause/cancel/retry, shared-file history), remote system-audio playback with Mute/Unmute, local session recording and playback (`.drishtirec`, Record/Stop + `REC mm:ss`, Recordings page with confirmed delete and 1–500 list limit, built-in playback window), rotating privacy-safe logs with diagnostic export, Start at login XDG autostart, in-app local relay controls, SHA-256-verified GitHub Releases updates with explicit Restart and install, and opt-in attended X11 hosting (XTest control, or view-only fallback when input injection is unavailable, plus opt-in system-audio sharing) over direct TCP or shared relay, plus the self-hosted relay, and self-contained Linux release assets (bundled-libraries tarball and AppImage with desktop entry/icons and tag-stamped versions). Pre-release `v0.1.0-rc.1` is published and its downloadable assets were re-verified with `scripts/smoke-package.sh`. Interactive cross-edition verification on clean systems is pending.
 - **Interoperability (hard requirement):** wire-compatible with the Windows edition (`https://github.com/NaveenKumarYeluri/drishti-remote`, .NET 11 + Avalonia) — same protocol v1, same 9-digit device IDs, same relay server, Linux ⇄ Windows sessions in both directions.
 - **Derivation:** the protocol design, relay behavior, feature set, tests structure, branding, and docs are adapted from the upstream Windows edition (AGPL-3.0-or-later). All C++ code in this repo is a from-scratch implementation of the same wire protocol; the Linux platform layer, packaging, scripts, and CI are new. See [NOTICE.md](NOTICE.md).
 - **License:** GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later).
@@ -185,7 +185,7 @@ ctest --test-dir build --output-on-failure
 
 - ZLIB (`find_package(ZLIB)`) is required when building the app or tests for in-process update archive extraction; it is gated off for relay-only builds (`DRISHTI_BUILD_APP=OFF`, `DRISHTI_BUILD_TESTS=OFF`).
 - `.github/workflows/ci.yml`: Ubuntu Debug build and CTest, Alpine relay image build with HTTP `/healthz` smoke test, plus a `package-smoke` job that runs `scripts/package.sh` and `scripts/smoke-package.sh` (bundled libs, desktop entry, version stamping, AppImage/tarball startup, relay health/landing).
-- `.github/workflows/release.yml`: tag-triggered Release build, smoke test, and GitHub Release upload of the self-contained app tarball, AppImage, and relay tarball with `.sha256` files. Publishing a pre-release tag and verifying the published assets end-to-end is still pending.
+- `.github/workflows/release.yml`: tag-triggered Release build, smoke test, and GitHub Release upload of the self-contained app tarball, AppImage, and relay tarball with `.sha256` files; tags containing `-` are marked as prereleases. `v0.1.0-rc.1` has been published and its downloaded assets re-verified with `scripts/smoke-package.sh`.
 - See [docs/BUILD_AND_CI.md](docs/BUILD_AND_CI.md) for details and the release checklist.
 
 ## 9. Status checklist
@@ -234,7 +234,8 @@ ctest --test-dir build --output-on-failure
 - [x] Capped build helper, relay helper, tarball script, systemd and udev files
 - [x] Public GitHub repository, Ubuntu CI, relay container and `/healthz` smoke test
 - [x] Bundled libraries, AppImage, complete desktop integration, version stamping
-- [ ] Publish a pre-release tag and verify release assets end-to-end (CI packaging/smoke job ready)
+- [x] Publish pre-release `v0.1.0-rc.1` and verify downloaded release assets with `scripts/smoke-package.sh`
+- [ ] Verify published assets interactively on clean Linux machines
 - [ ] Interactive Linux-to-Linux and Linux-to-Windows verification
 
 ### Phase 6 — later

@@ -10,7 +10,7 @@ The controller uses protocol v1 from the [Windows edition](https://github.com/Na
 
 Each GitHub release provides self-contained Linux x64 assets (built and smoke-tested by CI) with matching `.sha256` files:
 
-- `DrishtiRemote-linux-x64.AppImage` — single-file app. Make it executable and run it; the AppImage mount is read-only, so updates are downloaded and replaced manually from the release page. It needs FUSE (or run with `APPIMAGE_EXTRACT_AND_RUN=1`).
+- `DrishtiRemote-linux-x64.AppImage` — single-file app. Run `chmod +x DrishtiRemote-linux-x64.AppImage` and launch it; the AppImage mount is read-only, so updates are downloaded and replaced manually from the release page. It needs FUSE (or run with `APPIMAGE_EXTRACT_AND_RUN=1`).
 - `DrishtiRemote-linux-x64.tar.gz` — extract it and run `./install-desktop-entry.sh` to add the application-menu entry and icons, then launch `bin/DrishtiRemote`. The in-app updater can install tarball updates when the extracted folder is writable.
 - `DrishtiRelay-linux-x64.tar.gz` — self-contained relay server with its `lib/` folder and systemd unit; see [Self-hosting](docs/SELF_HOSTING.md).
 

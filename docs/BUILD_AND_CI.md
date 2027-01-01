@@ -48,7 +48,7 @@ Release packaging is scripted and validated in CI:
 - `scripts/install-desktop-entry.sh` installs the tarball's desktop entry and icons under `$XDG_DATA_HOME` with quoted absolute `Exec=`/`TryExec=` paths and updates desktop/icon caches; `--uninstall` removes them.
 - `scripts/smoke-package.sh dist <version>` verifies checksums, archive layout, desktop entry validation/stamping, bundled-library resolution, offscreen startup and version logging for both tarball and AppImage, relay `/healthz` and landing-page version, and desktop entry install/uninstall.
 
-AppImage builds cannot install updates into their read-only mount; the app detects the runtime and directs the user to the release page for manual replacement. Tarball installs keep the verified `Restart and install` flow. Publishing a `v*` tag and verifying the published assets end-to-end is the remaining release step.
+AppImage builds cannot install updates into their read-only mount; the app detects the runtime and directs the user to the release page for manual replacement. Tarball installs keep the verified `Restart and install` flow. Published assets are downloaded without the executable bit, so the AppImage must be made executable (`chmod +x`) before launch.
 
 ## CI (`.github/workflows/ci.yml`)
 
@@ -56,13 +56,13 @@ Triggered by pushes and pull requests targeting `main` or `master`. It configure
 
 ## Release (`.github/workflows/release.yml`)
 
-Pushing a `v*` tag triggers a Release build with the tag version (without the leading `v`), smoke tests the artifacts, and uploads the following files to the GitHub Release:
+Pushing a `v*` tag triggers a Release build with the tag version (without the leading `v`), smoke tests the artifacts, and uploads the following files to the GitHub Release (tags containing `-` are marked as prereleases):
 
 - `DrishtiRemote-linux-x64.tar.gz` — self-contained bundle with `bin/DrishtiRemote`, `relay/DrishtiRelay`, `lib/`, `plugins/`, `bin/qt.conf`, desktop entry, icons, and `install-desktop-entry.sh`, plus `.sha256`.
 - `DrishtiRemote-linux-x64.AppImage` — single-file app built from the same bundle, plus `.sha256`. In-app installation is disabled for AppImage runs; updates are manual.
 - `DrishtiRelay-linux-x64.tar.gz` — self-contained relay with `DrishtiRelay`, `lib/`, `systemd/drishti-relay.service`, and docs, plus `.sha256`.
 
-Publishing a pre-release tag and verifying the published assets on clean systems remains pending; see [ROADMAP.md](ROADMAP.md).
+The `v0.1.0-rc.1` prerelease was published and its downloaded assets re-verified with `scripts/smoke-package.sh`; interactive verification on clean Linux machines remains pending. See [ROADMAP.md](ROADMAP.md).
 
 ## Troubleshooting
 

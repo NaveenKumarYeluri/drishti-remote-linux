@@ -15,5 +15,5 @@
 
 - **Session tools:** recording/playback, clipboard sync, file transfer (send file, receive/decline offers, progress and history), and system-audio playback/sharing are wired end to end. Remaining: keyboard-layout-aware X11 key translation.
 - **Wayland hosting:** portal and PipeWire capture, then permission-aware input integration.
-- **Distribution:** the in-app updater consumes the GitHub release tarball and verifies its SHA-256; AppImage runs open the release page for manual replacement because the mount is read-only. Bundled libraries, AppImage, desktop entry/icons, tag version stamping, and CI packaging smoke tests are in place. Remaining: publish a pre-release tag and verify the published release assets end-to-end on clean systems.
+- **Distribution:** the in-app updater consumes the GitHub release tarball and verifies its SHA-256; AppImage runs open the release page for manual replacement because the mount is read-only. Bundled libraries, AppImage, desktop entry/icons, tag version stamping, and CI packaging smoke tests are in place. Prerelease `v0.1.0-rc.1` is published and its downloaded assets pass `scripts/smoke-package.sh`; remaining: interactive verification on clean Linux machines.
 - **Later:** proxy and IPv6 support, P2P refinements, hardware encoding, Flatpak and distro packages.
