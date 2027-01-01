@@ -74,7 +74,7 @@ const char *kLandingHtml = R"HTML(<!doctype html>
     <div class="grid">
       <div class="card"><b>47800</b><small>WebSocket port (TCP)</small></div>
       <div class="card"><b>SRP + AES-GCM</b><small>End-to-end encryption</small></div>
-      <div class="card"><b>v0.1.0</b><small>Server version</small></div>
+      <div class="card"><b>v%VERSION%</b><small>Server version</small></div>
     </div>
     <p>Point the Drishti Remote app's <code>Relay URL</code> setting at this host (use <code>wss://</code> in production, behind a TLS reverse proxy). Health check: <a href="/healthz">/healthz</a> &middot; Info: <a href="/api/info">/api/info</a></p>
     <footer>Drishti Remote is free software under the GNU AGPL-3.0.</footer>
@@ -346,7 +346,9 @@ void RelayServer::dispatchHttp(QTcpSocket *socket, const QString &method, const 
         return;
     }
     if (method == QStringLiteral("GET") && path == QStringLiteral("/")) {
-        writeResponse(socket, 200, "text/html; charset=utf-8", QByteArray(kLandingHtml));
+        QByteArray landing(kLandingHtml);
+        landing.replace("%VERSION%", DRISHTI_VERSION);
+        writeResponse(socket, 200, "text/html; charset=utf-8", landing);
         return;
     }
     if (path == QLatin1String(RelayControl::kPath) && !m_controlToken.isEmpty()) {

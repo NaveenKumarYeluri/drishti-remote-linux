@@ -165,6 +165,8 @@ private slots:
         QCOMPARE(landing.status, 200);
         QVERIFY(landing.contentType.contains("text/html"));
         QVERIFY(landing.body.contains("Drishti"));
+        QVERIFY(landing.body.contains(QByteArray("v") + DRISHTI_VERSION));
+        QVERIFY(!landing.body.contains("%VERSION%"));
 
         const HttpResult svg = httpRequest(port, "GET", "/favicon.svg");
         QCOMPARE(svg.status, 200);
