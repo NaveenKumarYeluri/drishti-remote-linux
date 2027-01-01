@@ -1,6 +1,7 @@
 #include "linux_platform.h"
 
 #include "linux_session.h"
+#include "portal_screencast_helpers.h"
 
 #include <QFileInfo>
 
@@ -26,19 +27,31 @@ QStringList LinuxPlatform::diagnosticLines()
         lines.append(QStringLiteral("Input injection: XTest (host falls back to view-only when unavailable)"));
         lines.append(QStringLiteral("Clipboard: Qt clipboard (X11 selection)"));
         break;
-    case LinuxSessionType::Wayland:
+    case LinuxSessionType::Wayland: {
         lines.append(QStringLiteral("Display: Wayland (%1; %2)")
                          .arg(hasWaylandDisplay ? QStringLiteral("WAYLAND_DISPLAY available")
                                                 : QStringLiteral("WAYLAND_DISPLAY not set"),
                               hasDisplay ? QStringLiteral("XWayland DISPLAY available")
                                          : QStringLiteral("no XWayland DISPLAY")));
-        lines.append(QStringLiteral("Screen capture: unavailable — hosting requires an X11 session; "
-                                    "Wayland portal capture is not implemented in this build"));
-        lines.append(QStringLiteral("Input injection: unavailable for Wayland — uinput input is not implemented "
-                                    "(/dev/uinput %1); XTest is limited to XWayland apps")
-                         .arg(uinputWritable ? QStringLiteral("writable") : QStringLiteral("not writable")));
+        const QString portalIssue = portalScreenCastPrerequisiteIssue();
+        if (portalIssue.isEmpty()) {
+            lines.append(QStringLiteral("Screen capture: Wayland (xdg-desktop-portal ScreenCast + PipeWire; "
+                                        "the system dialog asks which display to share)"));
+        } else {
+            lines.append(QStringLiteral("Screen capture: Wayland portal capture unavailable — %1").arg(portalIssue));
+        }
+        if (uinputWritable) {
+            lines.append(QStringLiteral("Input injection: uinput virtual keyboard and pointer "
+                                        "(/dev/uinput writable)"));
+        } else {
+            lines.append(QStringLiteral("Input injection: unavailable — /dev/uinput %1 "
+                                        "(hosting falls back to view-only; grant write access via the input "
+                                        "group or the Drishti udev rule)")
+                             .arg(uinput.exists() ? QStringLiteral("is not writable") : QStringLiteral("was not found")));
+        }
         lines.append(QStringLiteral("Clipboard: Qt clipboard (Wayland)"));
         break;
+    }
     case LinuxSessionType::Headless:
         lines.append(QStringLiteral("Display: none detected"));
         lines.append(QStringLiteral("Screen capture: unavailable — no X11 or Wayland display"));

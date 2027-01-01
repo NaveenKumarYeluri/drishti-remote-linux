@@ -49,10 +49,17 @@ add_executable(drishti_core_tests
     ../src/platform/linux_session.h
     ../src/platform/linux_platform.cpp
     ../src/platform/linux_platform.h
+    ../src/platform/portal_screencast_helpers.cpp
+    ../src/platform/portal_screencast_helpers.h
+    ../src/platform/evdev_key_map.cpp
+    ../src/platform/evdev_key_map.h
     ../src/platform/xdg_autostart.cpp
     ../src/platform/xdg_autostart.h
 )
 target_link_libraries(drishti_core_tests PRIVATE drishti_core Qt6::Test Qt6::Network Qt6::Concurrent ZLIB::ZLIB)
+if(DRISHTI_PIPEWIRE_FOUND)
+    target_compile_definitions(drishti_core_tests PRIVATE DRISHTI_HAVE_PIPEWIRE)
+endif()
 target_compile_options(drishti_core_tests PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME core COMMAND drishti_core_tests)
 set_tests_properties(core PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;HOME=${CMAKE_BINARY_DIR}/test-home")

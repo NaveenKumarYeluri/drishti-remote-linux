@@ -38,6 +38,13 @@ if(DRISHTI_BUILD_APP OR DRISHTI_BUILD_TESTS)
 endif()
 find_package(OpenSSL REQUIRED)
 
+# PipeWire headers are optional: the app resolves libpipewire at runtime via QLibrary so it
+# still launches on systems without PipeWire, and Wayland portal capture degrades cleanly.
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+    pkg_check_modules(DRISHTI_PIPEWIRE QUIET libpipewire-0.3)
+endif()
+
 add_subdirectory(src/core)
 
 if(DRISHTI_BUILD_SERVER)

@@ -30,6 +30,8 @@ class HostChatDialog;
 class HostService;
 class LinuxClipboard;
 class LocalRelayManager;
+class PortalScreenCapture;
+class UinputInputSink;
 class UpdateService;
 class ViewerWindow;
 class X11InputSink;
@@ -84,6 +86,10 @@ private:
     void onUpdateCheckFinished(bool updateAvailable);
     void updateSessionBanner(const QString &text, bool active);
     void setHosting(bool enabled);
+    void configureAndStartHost(IScreenCapture *screen, IInputSink *input, bool controlAvailable);
+    void onPortalCaptureStarted();
+    void onPortalCaptureFailed(const QString &message);
+    void showHostingError(const QString &message);
     void refreshHosting();
     void refreshHostSessions();
     void openHostChat(const ActiveHostSession &session);
@@ -113,8 +119,10 @@ private:
     QPushButton *m_copyCode = nullptr;
     HostService *m_host = nullptr;
     LinuxClipboard *m_clipboard = nullptr;
-    X11ScreenCapture *m_screen = nullptr;
-    X11InputSink *m_input = nullptr;
+    X11ScreenCapture *m_x11Screen = nullptr;
+    X11InputSink *m_x11Input = nullptr;
+    PortalScreenCapture *m_portalScreen = nullptr;
+    UinputInputSink *m_uinputInput = nullptr;
     bool m_hostControlAvailable = false;
 
     // Connect

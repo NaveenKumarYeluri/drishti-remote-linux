@@ -8,8 +8,10 @@
 #include "app/services/update_service.h"
 #include "app/services/update_stager.h"
 #include "app/services/update_transport.h"
+#include "platform/evdev_key_map.h"
 #include "platform/linux_paths.h"
 #include "platform/linux_platform.h"
+#include "platform/portal_screencast_helpers.h"
 #include "platform/xdg_autostart.h"
 #include "app/services/recording_controller.h"
 #include "app/services/recording_player.h"
@@ -69,6 +71,7 @@
 #include <QUdpSocket>
 #include <QtEndian>
 #include <zlib.h>
+#include <linux/input-event-codes.h>
 
 using namespace drishti;
 
@@ -1021,6 +1024,74 @@ private slots:
         QCOMPARE(VirtualKeys::printableText(QStringLiteral("a\tb\nc\x7f")), QStringLiteral("abc"));
         QCOMPARE(VirtualKeys::printableText(QStringLiteral("नमस्ते 123")), QStringLiteral("नमस्ते 123"));
         QCOMPARE(VirtualKeys::printableText(QStringLiteral("\x01\x02")), QString());
+    }
+
+    void waylandMappingHelpers()
+    {
+        QCOMPARE(sanitizePortalBusName(QStringLiteral(":1.354")), QStringLiteral("1_354"));
+        QCOMPARE(sanitizePortalBusName(QStringLiteral("org/example name")), QStringLiteral("org_example_name"));
+        QCOMPARE(portalRequestPath(QStringLiteral(":1.354"), QStringLiteral("drishti_req_1")),
+                 QStringLiteral("/org/freedesktop/portal/desktop/request/1_354/drishti_req_1"));
+        QCOMPARE(portalSessionPath(QStringLiteral(":1.354"), QStringLiteral("drishti_ses_1")),
+                 QStringLiteral("/org/freedesktop/portal/desktop/session/1_354/drishti_ses_1"));
+        QCOMPARE(portalRequestPath(QStringLiteral(":1.354"), QStringLiteral("bad/token")),
+                 QStringLiteral("/org/freedesktop/portal/desktop/request/1_354/bad_token"));
+
+        QCOMPARE(evdevKeyForVirtualKey('A', false), int(KEY_A));
+        QCOMPARE(evdevKeyForVirtualKey('Z', false), int(KEY_Z));
+        QCOMPARE(evdevKeyForVirtualKey('0', false), int(KEY_0));
+        QCOMPARE(evdevKeyForVirtualKey(0x70, false), int(KEY_F1));
+        QCOMPARE(evdevKeyForVirtualKey(0x0D, false), int(KEY_ENTER));
+        QCOMPARE(evdevKeyForVirtualKey(0x0D, true), int(KEY_KPENTER));
+        QCOMPARE(evdevKeyForVirtualKey(0x60, false), int(KEY_KP0));
+        QCOMPARE(evdevKeyForVirtualKey(0x25, false), int(KEY_LEFT));
+        QCOMPARE(evdevKeyForVirtualKey(0xA0, false), int(KEY_LEFTSHIFT));
+        QCOMPARE(evdevKeyForVirtualKey(0xA1, false), int(KEY_RIGHTSHIFT));
+        QCOMPARE(evdevKeyForVirtualKey(0x00, false), 0);
+
+        EvdevTextStroke stroke;
+        QVERIFY(evdevTextStroke(QChar('a'), stroke));
+        QCOMPARE(stroke.keyCode, int(KEY_A));
+        QVERIFY(!stroke.shift);
+        QVERIFY(evdevTextStroke(QChar('A'), stroke));
+        QCOMPARE(stroke.keyCode, int(KEY_A));
+        QVERIFY(stroke.shift);
+        QVERIFY(evdevTextStroke(QChar('!'), stroke));
+        QCOMPARE(stroke.keyCode, int(KEY_1));
+        QVERIFY(stroke.shift);
+        QVERIFY(evdevTextStroke(QChar('1'), stroke));
+        QCOMPARE(stroke.keyCode, int(KEY_1));
+        QVERIFY(!stroke.shift);
+        QVERIFY(evdevTextStroke(QChar(' '), stroke));
+        QCOMPARE(stroke.keyCode, int(KEY_SPACE));
+        QVERIFY(evdevTextStroke(QChar('\n'), stroke));
+        QCOMPARE(stroke.keyCode, int(KEY_ENTER));
+        QVERIFY(!evdevTextStroke(QChar(0x0928), stroke));
+
+        const QRect primary(0, 0, 1920, 1080);
+        int absX = -1;
+        int absY = -1;
+        mapPointerToUinput(0.0, 0.0, primary, primary, absX, absY);
+        QCOMPARE(absX, 0);
+        QCOMPARE(absY, 0);
+        mapPointerToUinput(1.0, 1.0, primary, primary, absX, absY);
+        QCOMPARE(absX, 65535);
+        QCOMPARE(absY, 65535);
+        mapPointerToUinput(-0.5, 1.5, primary, primary, absX, absY);
+        QCOMPARE(absX, 0);
+        QCOMPARE(absY, 65535);
+
+        const QRect secondary(1920, 0, 1920, 1080);
+        const QRect layout(0, 0, 3840, 1080);
+        mapPointerToUinput(0.0, 0.5, secondary, layout, absX, absY);
+        QVERIFY(absX > 32700 && absX < 32900);
+        QVERIFY(absY > 32700 && absY < 32900);
+        mapPointerToUinput(1.0, 1.0, secondary, layout, absX, absY);
+        QCOMPARE(absX, 65535);
+        QCOMPARE(absY, 65535);
+        mapPointerToUinput(0.25, 0.25, primary, QRect(), absX, absY);
+        QVERIFY(absX > 16350 && absX < 16450);
+        QVERIFY(absY > 16350 && absY < 16450);
     }
 
     void addressBookAndSessionHistory()
@@ -2786,7 +2857,10 @@ private slots:
         qputenv("WAYLAND_DISPLAY", "wayland-0");
         const QString wayland = LinuxPlatform::diagnostics();
         QVERIFY(wayland.contains(QStringLiteral("Session: Wayland")));
-        QVERIFY(wayland.contains(QStringLiteral("portal capture is not implemented")));
+        QVERIFY(wayland.contains(QStringLiteral("Screen capture: Wayland")));
+        QVERIFY(wayland.contains(QStringLiteral("Input injection:")));
+        QVERIFY(!wayland.contains(QStringLiteral("portal capture is not implemented")));
+        QVERIFY(!wayland.contains(QStringLiteral("uinput input is not implemented")));
 
         qputenv("XDG_SESSION_TYPE", "tty");
         qunsetenv("WAYLAND_DISPLAY");

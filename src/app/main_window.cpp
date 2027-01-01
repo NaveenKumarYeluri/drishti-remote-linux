@@ -16,6 +16,8 @@
 #include "platform/linux_paths.h"
 #include "platform/linux_platform.h"
 #include "platform/linux_session.h"
+#include "platform/portal_screen_capture.h"
+#include "platform/uinput_input_sink.h"
 #include "platform/xdg_autostart.h"
 #include "platform/x11_input_sink.h"
 #include "platform/x11_screen_capture.h"
@@ -192,6 +194,9 @@ MainWindow::~MainWindow()
 {
     if (m_host) {
         m_host->stop();
+    }
+    if (m_portalScreen) {
+        m_portalScreen->stop();
     }
     if (m_controller) {
         m_controller->disconnect(this);
@@ -373,9 +378,26 @@ QWidget *MainWindow::createHomePage()
     auto *sharingLayout = cardLayout(sharing, 14, 8);
     m_acceptConnections = new QCheckBox(tr("Accept connections"), sharing);
     m_hostStatus = caption(tr("Screen sharing is off. Turn it on to allow connection requests."), sharing);
-    if (!LinuxSession::isX11()) {
+    if (LinuxSession::isX11()) {
+        // X11 hosting is always available through XRandR/XTest.
+    } else if (LinuxSession::isWayland()) {
+        QString reason;
+        if (PortalScreenCapture::isSupported(&reason)) {
+            const QFileInfo uinput(QStringLiteral("/dev/uinput"));
+            if (!(uinput.exists() && uinput.isWritable())) {
+                m_hostStatus->setText(
+                    tr("Screen sharing uses the system portal. Input control needs /dev/uinput access, so sessions will be view-only."));
+            }
+        } else {
+            m_acceptConnections->setEnabled(false);
+            m_hostStatus->setText(
+                tr("Wayland screen sharing is unavailable: %1. You can still connect to other computers.")
+                    .arg(reason));
+        }
+    } else {
         m_acceptConnections->setEnabled(false);
-        m_hostStatus->setText(tr("Hosting requires an X11 desktop. You can still connect to other computers."));
+        m_hostStatus->setText(
+            tr("Hosting requires an X11 or Wayland desktop. You can still connect to other computers."));
     }
     connect(m_acceptConnections, &QCheckBox::toggled, this, &MainWindow::setHosting);
     sharingLayout->addWidget(m_acceptConnections);
@@ -1317,28 +1339,138 @@ QWidget *MainWindow::createAboutPage()
 
 // ---------------------------------------------------------------- Behavior
 
+void MainWindow::showHostingError(const QString &message)
+{
+    if (m_host) {
+        m_host->stop();
+    }
+    if (m_portalScreen) {
+        m_portalScreen->stop();
+    }
+    if (m_acceptConnections && m_acceptConnections->isChecked()) {
+        const QSignalBlocker blocker(m_acceptConnections);
+        m_acceptConnections->setChecked(false);
+    }
+    if (m_hostStatus) {
+        m_hostStatus->setText(message);
+    }
+    if (m_sharingSummary) {
+        m_sharingSummary->setText(tr("Screen sharing off"));
+    }
+}
+
 void MainWindow::setHosting(bool enabled)
 {
     if (!enabled) {
         if (m_host) {
             m_host->stop();
         }
+        if (m_portalScreen && (m_portalScreen->isStarting() || m_portalScreen->isRunning())) {
+            m_portalScreen->stop();
+        }
+        if (m_hostStatus && (!m_host || !m_host->isRunning())) {
+            m_hostStatus->setText(tr("Screen sharing is off. Turn it on to allow connection requests."));
+        }
+        if (m_sharingSummary) {
+            m_sharingSummary->setText(tr("Screen sharing off"));
+        }
         return;
     }
 
-    if (!m_screen) {
-        m_screen = new X11ScreenCapture(this);
-    }
-    if (!LinuxSession::isX11() || m_screen->displays().isEmpty()) {
-        const QSignalBlocker blocker(m_acceptConnections);
-        m_acceptConnections->setChecked(false);
-        m_hostStatus->setText(tr("Could not open an X11 display for sharing."));
+    if (LinuxSession::isWayland()) {
+        if (!m_portalScreen) {
+            m_portalScreen = new PortalScreenCapture(this);
+            connect(m_portalScreen, &PortalScreenCapture::started, this,
+                    &MainWindow::onPortalCaptureStarted);
+            connect(m_portalScreen, &PortalScreenCapture::failed, this,
+                    &MainWindow::onPortalCaptureFailed);
+            connect(m_portalScreen, &PortalScreenCapture::displaysChanged, this, [this]() {
+                if (m_portalScreen && m_portalScreen->isRunning()) {
+                    AppLog::info(QStringLiteral("hosting"),
+                                 QStringLiteral("Wayland capture display metadata changed"));
+                }
+            });
+        }
+        if (m_portalScreen->isRunning()) {
+            if (!m_uinputInput) {
+                m_uinputInput = new UinputInputSink(this);
+            }
+            const bool controlAvailable = m_uinputInput->initialize();
+            if (!controlAvailable) {
+                AppLog::warn(QStringLiteral("hosting"),
+                             QStringLiteral("Wayland input control unavailable: %1")
+                                 .arg(m_uinputInput->lastError()));
+            }
+            configureAndStartHost(m_portalScreen, m_uinputInput, controlAvailable);
+            return;
+        }
+        if (m_portalScreen->isStarting()) {
+            return;
+        }
+        if (m_hostStatus) {
+            m_hostStatus->setText(tr("Waiting for screen sharing permission. Choose a display in the system dialog."));
+        }
+        if (m_sharingSummary) {
+            m_sharingSummary->setText(tr("Waiting for screen sharing permission"));
+        }
+        m_portalScreen->start();
         return;
     }
-    if (!m_input) {
-        m_input = new X11InputSink(this);
+
+    if (!LinuxSession::isX11()) {
+        showHostingError(
+            tr("Hosting requires an X11 or Wayland desktop. You can still connect to other computers."));
+        return;
     }
-    m_hostControlAvailable = m_input->initialize();
+
+    if (!m_x11Screen) {
+        m_x11Screen = new X11ScreenCapture(this);
+    }
+    if (m_x11Screen->displays().isEmpty()) {
+        showHostingError(tr("Could not open an X11 display for sharing."));
+        return;
+    }
+    if (!m_x11Input) {
+        m_x11Input = new X11InputSink(this);
+    }
+    const bool controlAvailable = m_x11Input->initialize();
+    configureAndStartHost(m_x11Screen, m_x11Input, controlAvailable);
+}
+
+void MainWindow::onPortalCaptureStarted()
+{
+    if (!m_acceptConnections || !m_acceptConnections->isChecked()) {
+        if (m_portalScreen) {
+            m_portalScreen->stop();
+        }
+        return;
+    }
+    if (!m_portalScreen || m_portalScreen->displays().isEmpty()) {
+        onPortalCaptureFailed(tr("The desktop did not provide a usable screen capture stream."));
+        return;
+    }
+    if (!m_uinputInput) {
+        m_uinputInput = new UinputInputSink(this);
+    }
+    const bool controlAvailable = m_uinputInput->initialize();
+    if (!controlAvailable) {
+        AppLog::warn(QStringLiteral("hosting"),
+                     QStringLiteral("Wayland input control unavailable: %1")
+                         .arg(m_uinputInput->lastError()));
+    }
+    configureAndStartHost(m_portalScreen, m_uinputInput, controlAvailable);
+}
+
+void MainWindow::onPortalCaptureFailed(const QString &message)
+{
+    AppLog::warn(QStringLiteral("hosting"),
+                 QStringLiteral("Wayland screen sharing failed: %1").arg(message));
+    showHostingError(message);
+}
+
+void MainWindow::configureAndStartHost(IScreenCapture *screen, IInputSink *input, bool controlAvailable)
+{
+    m_hostControlAvailable = controlAvailable;
 
     HostOptions options;
     options.deviceId = m_settings.deviceId;
@@ -1349,14 +1481,14 @@ void MainWindow::setHosting(bool enabled)
     options.directPort = m_settings.directPort;
     options.enableLanDiscovery = false;
     options.enableP2P = false;
-    options.forceViewOnly = !m_hostControlAvailable;
-    options.input = m_hostControlAvailable ? m_input : nullptr;
+    options.forceViewOnly = !controlAvailable;
+    options.input = controlAvailable ? input : nullptr;
     options.clipboard = m_clipboard;
     options.shareAudio = m_settings.shareAudio;
     options.audioCaptureFactory = []() -> IAudioCapture * { return new LinuxAudioCapture(); };
     options.version = QCoreApplication::applicationVersion();
     options.defaultMaxFps = 10;
-    options.screen = m_screen;
+    options.screen = screen;
     if (!m_host) {
         m_host = new HostService(options, this);
         connect(m_host, &HostService::statusChanged, this, &MainWindow::refreshHosting);
@@ -1389,15 +1521,25 @@ void MainWindow::setHosting(bool enabled)
         m_host->updateOptions(options);
     }
     m_host->start();
+    refreshHosting();
 }
 
 void MainWindow::refreshHosting()
 {
     refreshHostSessions();
+    if (!m_host) {
+        return;
+    }
     const HostStatus status = m_host->status();
     m_securityCode->setText(status.running ? status.securityCode : QStringLiteral("----"));
     m_copyCode->setEnabled(status.running);
     if (!status.running) {
+        if (m_portalScreen && m_portalScreen->isStarting()) {
+            m_hostStatus->setText(
+                tr("Waiting for screen sharing permission. Choose a display in the system dialog."));
+            m_sharingSummary->setText(tr("Waiting for screen sharing permission"));
+            return;
+        }
         m_hostStatus->setText(tr("Screen sharing is off. Turn it on to allow connection requests."));
         m_sharingSummary->setText(tr("Screen sharing off"));
         return;
