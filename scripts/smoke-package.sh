@@ -113,18 +113,31 @@ check_bundled_elf() {
         exit 1
     fi
 }
+loads_bundled_qt() {
+    local elf="$1" lib_dir="$2" line="" path="" resolved=""
+    while IFS= read -r line; do
+        if [[ "$line" == *libQt6Core.so* && "$line" =~ =\>[[:space:]]+(/[^[:space:]]+) ]]; then
+            path="${BASH_REMATCH[1]}"
+            resolved="$(readlink -f -- "$path" 2>/dev/null || true)"
+            if [[ "$(dirname -- "$resolved")" == "$lib_dir" ]]; then
+                return 0
+            fi
+        fi
+    done < <(ldd "$elf" 2>/dev/null || true)
+    return 1
+}
 check_bundled_elf "$BUNDLE/bin/DrishtiRemote"
 check_bundled_elf "$BUNDLE/relay/DrishtiRelay"
 check_bundled_elf "$RELAY_BIN"
-ldd "$BUNDLE/bin/DrishtiRemote" | grep -qF "$BUNDLE/lib/libQt6Core.so" || {
+loads_bundled_qt "$BUNDLE/bin/DrishtiRemote" "$BUNDLE/lib" || {
     echo "Bundled app does not resolve Qt from its own lib folder." >&2
     exit 1
 }
-ldd "$BUNDLE/relay/DrishtiRelay" | grep -qF "$BUNDLE/lib/libQt6Core.so" || {
+loads_bundled_qt "$BUNDLE/relay/DrishtiRelay" "$BUNDLE/lib" || {
     echo "Bundled relay does not resolve Qt from its own lib folder." >&2
     exit 1
 }
-ldd "$RELAY_BIN" | grep -qF "$RELAY_BUNDLE/lib/libQt6Core.so" || {
+loads_bundled_qt "$RELAY_BIN" "$RELAY_BUNDLE/lib" || {
     echo "Release relay does not resolve Qt from its own lib folder." >&2
     exit 1
 }

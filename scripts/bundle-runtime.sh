@@ -222,7 +222,7 @@ while IFS= read -r -d '' library; do
 done < <(find "$LIB_DIR" -maxdepth 1 -type f -name '*.so*' -print0)
 
 check_bundle_elf() {
-    local elf="$1" output=""
+    local elf="$1" lib_dir="$2" output="" line="" path="" resolved=""
     if ! output="$(ldd "$elf" 2>&1)"; then
         echo "Could not inspect shared libraries for $elf:" >&2
         printf '%s\n' "$output" >&2
@@ -233,16 +233,23 @@ check_bundle_elf() {
         printf '%s\n' "$output" >&2
         exit 1
     fi
-    if ! grep -qF "$LIB_DIR/libQt6Core.so" <<<"$output"; then
-        echo "The bundle is not loading its own Qt libraries: $elf" >&2
-        printf '%s\n' "$output" >&2
-        exit 1
-    fi
+    while IFS= read -r line; do
+        if [[ "$line" == *libQt6Core.so* && "$line" =~ =\>[[:space:]]+(/[^[:space:]]+) ]]; then
+            path="${BASH_REMATCH[1]}"
+            resolved="$(readlink -f -- "$path" 2>/dev/null || true)"
+            if [[ "$(dirname -- "$resolved")" == "$lib_dir" ]]; then
+                return 0
+            fi
+        fi
+    done <<<"$output"
+    echo "The bundle is not loading its own Qt libraries: $elf" >&2
+    printf '%s\n' "$output" >&2
+    exit 1
 }
 
 if [[ "$MODE" == "app" ]]; then
-    check_bundle_elf "$BIN_DIR/DrishtiRemote"
-    check_bundle_elf "$RELAY_DIR/DrishtiRelay"
+    check_bundle_elf "$BIN_DIR/DrishtiRemote" "$LIB_DIR"
+    check_bundle_elf "$RELAY_DIR/DrishtiRelay" "$LIB_DIR"
 else
-    check_bundle_elf "$BUNDLE_DIR/DrishtiRelay"
+    check_bundle_elf "$BUNDLE_DIR/DrishtiRelay" "$LIB_DIR"
 fi
