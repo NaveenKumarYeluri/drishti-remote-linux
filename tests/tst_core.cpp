@@ -37,11 +37,11 @@
 #include <QBuffer>
 #include <QColor>
 #include <QDateTime>
+#include <QTimeZone>
 #include <QDir>
 #include <QFile>
 #include <QHostAddress>
 #include <QImage>
-#include <QTimeZone>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSignalSpy>
@@ -1551,7 +1551,7 @@ private slots:
 
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        const QDateTime started(QDate(2026, 3, 14), QTime(9, 26, 53), QTimeZone::UTC);
+        const QDateTime started(QDate(2026, 3, 14), QTime(9, 26, 53), QTimeZone::utc());
         const QString base = QStringLiteral("session-")
             + started.toLocalTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
         const QString first = SessionRecorder::createUniqueFilePath(dir.path(), started);
@@ -1571,7 +1571,7 @@ private slots:
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         qint64 elapsed = 0;
-        const QDateTime started(QDate(2026, 4, 5), QTime(12, 30, 0), QTimeZone::UTC);
+        const QDateTime started(QDate(2026, 4, 5), QTime(12, 30, 0), QTimeZone::utc());
         const QByteArray frame1 = QByteArrayLiteral("jpeg-one");
         const QByteArray frame2 = QByteArrayLiteral("jpeg-two-with-more-bytes");
         QString error;
@@ -1833,7 +1833,7 @@ private slots:
 
         const QString validPath = dir.filePath(QStringLiteral("valid.drishtirec"));
         QVERIFY(writeValidRecording(validPath, QStringLiteral("Meera-PC"),
-                                    QDateTime(QDate(2026, 4, 5), QTime(10, 15), QTimeZone::UTC)));
+                                    QDateTime(QDate(2026, 4, 5), QTime(10, 15), QTimeZone::utc())));
         const QByteArray valid = readFileBytes(validPath);
         QVERIFY(valid.size() > 21);
         const int footerOffset = valid.size() - 21;
@@ -1918,9 +1918,9 @@ private slots:
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString root = dir.filePath(QStringLiteral("recordings"));
-        const QDateTime firstTime(QDate(2026, 4, 1), QTime(10, 0), QTimeZone::UTC);
-        const QDateTime secondTime(QDate(2026, 4, 2), QTime(10, 0), QTimeZone::UTC);
-        const QDateTime thirdTime(QDate(2026, 4, 3), QTime(10, 0), QTimeZone::UTC);
+        const QDateTime firstTime(QDate(2026, 4, 1), QTime(10, 0), QTimeZone::utc());
+        const QDateTime secondTime(QDate(2026, 4, 2), QTime(10, 0), QTimeZone::utc());
+        const QDateTime thirdTime(QDate(2026, 4, 3), QTime(10, 0), QTimeZone::utc());
         const QString firstPath = QDir(root).filePath(QStringLiteral("first.drishtirec"));
         const QString secondPath = QDir(root).filePath(QStringLiteral("second.drishtirec"));
         const QString thirdPath = QDir(root).filePath(QStringLiteral("third.drishtirec"));
@@ -2103,7 +2103,7 @@ private slots:
     {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        const QDateTime started(QDate(2026, 4, 5), QTime(10, 15), QTimeZone::UTC);
+        const QDateTime started(QDate(2026, 4, 5), QTime(10, 15), QTimeZone::utc());
         const QString path = dir.filePath(QStringLiteral("play.drishtirec"));
         qint64 elapsed = 0;
         auto recorder = SessionRecorder::start(QStringLiteral("Meera-PC"), QString(), QStringLiteral("2.0"),

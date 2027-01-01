@@ -534,7 +534,7 @@ bool SessionRecordingFile::open(const QString &filePath, QString *errorMessage)
             if (frameCount != frames.size() || durationMs < 0 || durationMs < lastFrameTimestamp) {
                 return fail(QStringLiteral("The recording footer is not valid."));
             }
-            const QDateTime endedUtc = QDateTime::fromMSecsSinceEpoch(endedUnixMs, QTimeZone::UTC);
+            const QDateTime endedUtc = QDateTime::fromMSecsSinceEpoch(endedUnixMs, QTimeZone::utc());
             if (!endedUtc.isValid()) {
                 return fail(QStringLiteral("The recording footer is not valid."));
             }
