@@ -3477,6 +3477,34 @@ private slots:
         QVERIFY(!transport.cancelCalled);
         QVERIFY(service.checkForUpdates(false)); // service still allows a new check
         QCOMPARE(service.phase(), UpdateService::Phase::UpdateAvailable);
+
+        // AppImage builds cannot install in place inside their read-only mount.
+        QVERIFY(UpdateService::isAppImageEnvironment(QStringLiteral("/opt/Apps/DrishtiRemote.AppImage"),
+                                                     QStringLiteral("/tmp/drishti/bin")));
+        QVERIFY(UpdateService::isAppImageEnvironment(QString(), QStringLiteral("/tmp/.mount_DrishtiAbc/bin")));
+        QVERIFY(UpdateService::isAppImageEnvironment(QString(), QStringLiteral("/tmp/appimage_extracted_abc/bin")));
+        QVERIFY(UpdateService::isAppImageEnvironment(
+            QString(), QStringLiteral("/run/user/1000/appimage_extracted_123/bin")));
+        QVERIFY(!UpdateService::isAppImageEnvironment(QStringLiteral("   "), QStringLiteral("/opt/drishti/bin")));
+        const QString appImageRoot = dir.filePath(QStringLiteral("appimage-updates"));
+        UpdateService appImageService(&transport, QStringLiteral("1.0.0"), appImageRoot, appDir, true);
+        QVERIFY(appImageService.isAppImage());
+        QSignalSpy appImageCheck(&appImageService, &UpdateService::checkFinished);
+        QSignalSpy appImageDownload(&appImageService, &UpdateService::downloadFinished);
+        QSignalSpy appImageError(&appImageService, &UpdateService::errorOccurred);
+        QVERIFY(appImageService.checkForUpdates(false));
+        QCOMPARE(appImageCheck.count(), 1);
+        QVERIFY(appImageService.downloadUpdate());
+        QCOMPARE(appImageDownload.count(), 1);
+        QCOMPARE(appImageService.phase(), UpdateService::Phase::ReadyToInstall);
+        QVERIFY(appImageService.statusText().contains(QStringLiteral("AppImage")));
+        QString appImageInstallError;
+        QVERIFY(!appImageService.restartAndInstall(&appImageInstallError));
+        QVERIFY(appImageInstallError.contains(QStringLiteral("AppImage")));
+        QCOMPARE(appImageService.phase(), UpdateService::Phase::Error);
+        QCOMPARE(appImageError.count(), 1);
+        QVERIFY(!QFileInfo::exists(UpdateStager::applyScriptPath(
+            UpdateStager::versionDirectory(appImageRoot, QStringLiteral("2.0.0")))));
     }
 
     void updateServiceAutoCheckScheduleAndApplicationDirectory()

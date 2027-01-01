@@ -30,7 +30,7 @@ public:
     explicit UpdateService(QObject *parent = nullptr);
     UpdateService(UpdateTransport *transport, const QString &currentVersion,
                   const QString &updatesDirectory, const QString &appDirectory,
-                  QObject *parent = nullptr);
+                  bool appImageRuntime = false, QObject *parent = nullptr);
     ~UpdateService() override;
 
     Phase phase() const { return m_phase; }
@@ -47,6 +47,7 @@ public:
     int downloadPercent() const;
     bool isDownloadingOrInstalling() const;
     bool isStagedReady() const;
+    bool isAppImage() const { return m_appImage; }
 
     bool checkForUpdates(bool includePrereleases);
     bool downloadUpdate();
@@ -56,6 +57,7 @@ public:
     static bool shouldAutoCheck(const QDateTime &lastCheckUtc, const QString &frequency,
                                 int customDays, const QDateTime &nowUtc);
     static QString resolveApplicationDirectory(const QString &applicationDirectory);
+    static bool isAppImageEnvironment(const QString &appImageEnv, const QString &applicationDirectory);
 
 signals:
     void stateChanged();
@@ -67,12 +69,13 @@ signals:
 
 private:
     void initialize(UpdateTransport *transport, bool ownsTransport, const QString &currentVersion,
-                    const QString &updatesDirectory, const QString &appDirectory);
+                    const QString &updatesDirectory, const QString &appDirectory, bool appImageRuntime);
     void onJsonFetched(bool ok, const QByteArray &body, const QString &error);
     void onTextFetched(bool ok, const QByteArray &body, const QString &error);
     void onDownloadProgress(qint64 received, qint64 totalBytes);
     void onDownloadCompleted(bool ok, const QString &error);
     void failDownload(const QString &message);
+    QString readyToInstallStatus(const QString &versionText) const;
     void setState(Phase phase, const QString &status, const QString &error = QString());
     void cleanupVersionDirectory();
 
@@ -81,6 +84,7 @@ private:
     QString m_currentVersion;
     QString m_updatesDirectory;
     QString m_appDirectory;
+    bool m_appImage = false;
 
     Phase m_phase = Phase::Idle;
     UpdateRelease m_release;

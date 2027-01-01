@@ -20,32 +20,35 @@ UpdateService::UpdateService(QObject *parent)
     const QString version = QCoreApplication::applicationVersion().trimmed().isEmpty()
         ? QStringLiteral("0.0.0")
         : QCoreApplication::applicationVersion().trimmed();
-    const QString appDir = resolveApplicationDirectory(QCoreApplication::applicationDirPath());
+    const QString applicationDir = QCoreApplication::applicationDirPath();
+    const QString appDir = resolveApplicationDirectory(applicationDir);
+    const bool appImage = isAppImageEnvironment(QString::fromLocal8Bit(qgetenv("APPIMAGE")), applicationDir);
     initialize(new QtUpdateTransport(QStringLiteral("DrishtiRemote-Linux/%1").arg(version), this),
-               true, version, LinuxPaths::updatesDir(), appDir);
+               true, version, LinuxPaths::updatesDir(), appDir, appImage);
 }
 
 UpdateService::UpdateService(UpdateTransport *transport, const QString &currentVersion,
                              const QString &updatesDirectory, const QString &appDirectory,
-                             QObject *parent)
+                             bool appImageRuntime, QObject *parent)
     : QObject(parent)
 {
     const bool owns = transport == nullptr;
     if (owns) {
         transport = new QtUpdateTransport(QStringLiteral("DrishtiRemote-Linux/%1").arg(currentVersion), this);
     }
-    initialize(transport, owns, currentVersion, updatesDirectory, appDirectory);
+    initialize(transport, owns, currentVersion, updatesDirectory, appDirectory, appImageRuntime);
 }
 
 void UpdateService::initialize(UpdateTransport *transport, bool ownsTransport,
                                const QString &currentVersion, const QString &updatesDirectory,
-                               const QString &appDirectory)
+                               const QString &appDirectory, bool appImageRuntime)
 {
     m_transport = transport;
     m_ownsTransport = ownsTransport;
     m_currentVersion = currentVersion.trimmed();
     m_updatesDirectory = QDir::cleanPath(QFileInfo(updatesDirectory).absoluteFilePath());
     m_appDirectory = QDir::cleanPath(QFileInfo(appDirectory).absoluteFilePath());
+    m_appImage = appImageRuntime;
     connect(m_transport, &UpdateTransport::jsonFetched, this, &UpdateService::onJsonFetched);
     connect(m_transport, &UpdateTransport::textFetched, this, &UpdateService::onTextFetched);
     connect(m_transport, &UpdateTransport::downloadProgress, this, &UpdateService::onDownloadProgress);
@@ -184,8 +187,7 @@ bool UpdateService::downloadUpdate()
     }
     QString stagedVersion;
     if (UpdateStager::isStagedReady(m_versionDirectory, &stagedVersion) && stagedVersion == versionText) {
-        setState(Phase::ReadyToInstall,
-                 QStringLiteral("Version %1 is ready to install. Restart to finish.").arg(versionText));
+        setState(Phase::ReadyToInstall, readyToInstallStatus(versionText));
         emit downloadFinished(true);
         return true;
     }
@@ -307,8 +309,7 @@ void UpdateService::onDownloadCompleted(bool ok, const QString &error)
     UpdateStager::pruneStagedUpdates(m_updatesDirectory, m_release.versionText());
     AppLog::info(QStringLiteral("update"),
                  QStringLiteral("Update %1 verified and staged").arg(m_release.versionText()));
-    setState(Phase::ReadyToInstall,
-             QStringLiteral("Version %1 is ready to install. Restart to finish.").arg(m_release.versionText()));
+    setState(Phase::ReadyToInstall, readyToInstallStatus(m_release.versionText()));
     emit downloadProgressChanged(m_received, m_totalBytes);
     emit downloadFinished(true);
 }
@@ -339,6 +340,18 @@ bool UpdateService::restartAndInstall(QString *errorMessage)
         if (errorMessage) {
             *errorMessage = message;
         }
+        return false;
+    }
+    if (m_appImage) {
+        const QString message = QStringLiteral(
+            "Drishti Remote is running from an AppImage. Download the new AppImage from GitHub Releases and replace this file manually.");
+        if (errorMessage) {
+            *errorMessage = message;
+        }
+        setState(Phase::Error, message, message);
+        AppLog::warn(QStringLiteral("update"),
+                     QStringLiteral("In-app installation is not available for AppImage builds"));
+        emit errorOccurred(message);
         return false;
     }
     QString launchError;
@@ -414,6 +427,32 @@ QString UpdateService::resolveApplicationDirectory(const QString &applicationDir
         return QDir::cleanPath(parent.absolutePath());
     }
     return clean;
+}
+
+bool UpdateService::isAppImageEnvironment(const QString &appImageEnv, const QString &applicationDirectory)
+{
+    if (!appImageEnv.trimmed().isEmpty()) {
+        return true;
+    }
+    const QString clean = QDir::cleanPath(applicationDirectory);
+    if (clean.startsWith(QStringLiteral("/tmp/.mount_"))
+        || clean.startsWith(QStringLiteral("/tmp/appimage_extracted_"))
+        || clean.startsWith(QStringLiteral("/var/tmp/.mount_"))) {
+        return true;
+    }
+    return clean.startsWith(QStringLiteral("/run/user/"))
+        && (clean.contains(QStringLiteral("/appimage"), Qt::CaseInsensitive)
+            || clean.contains(QStringLiteral("/.mount_")));
+}
+
+QString UpdateService::readyToInstallStatus(const QString &versionText) const
+{
+    if (m_appImage) {
+        return QStringLiteral(
+                   "Version %1 downloaded. AppImage builds update manually: download the new AppImage from GitHub Releases and replace this file.")
+            .arg(versionText);
+    }
+    return QStringLiteral("Version %1 is ready to install. Restart to finish.").arg(versionText);
 }
 
 } // namespace drishti

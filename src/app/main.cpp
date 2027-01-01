@@ -13,6 +13,7 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("DrishtiRemote"));
     app.setApplicationVersion(QStringLiteral(DRISHTI_VERSION));
+    app.setDesktopFileName(QStringLiteral("drishti-remote"));
     app.setWindowIcon(drishti::Icons::appIcon());
 
     drishti::LinuxPaths::ensureDirectories();

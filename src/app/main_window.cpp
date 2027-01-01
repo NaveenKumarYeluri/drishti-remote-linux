@@ -1018,9 +1018,13 @@ QWidget *MainWindow::createSettingsPage()
     auto *updateCard = card(page);
     auto *updateLayout = cardLayout(updateCard, 20, 12);
     updateLayout->addWidget(h2(tr("Updates"), updateCard));
-    updateLayout->addWidget(caption(
-        tr("Check GitHub Releases for new Linux builds. The tarball and SHA-256 checksum are verified before staging; installation only starts after you choose Restart and install."),
-        updateCard));
+    const QString updateDescription = m_updater && m_updater->isAppImage()
+        ? tr("Check GitHub Releases for new Linux builds. This copy runs from a read-only AppImage mount, "
+             "so in-app installation is unavailable: open the release page, download the new AppImage, "
+             "and replace this file manually.")
+        : tr("Check GitHub Releases for new Linux builds. The tarball and SHA-256 checksum are verified "
+             "before staging; installation only starts after you choose Restart and install.");
+    updateLayout->addWidget(caption(updateDescription, updateCard));
 
     m_autoCheckUpdates = new QCheckBox(tr("Check for updates automatically"), updateCard);
     m_autoCheckUpdates->setChecked(m_settings.autoCheckUpdates);
@@ -1081,6 +1085,15 @@ QWidget *MainWindow::createSettingsPage()
     });
     connect(m_installUpdateBtn, &QPushButton::clicked, this, [this]() {
         if (!m_updater) {
+            return;
+        }
+        if (m_updater->isAppImage()) {
+            const QString releaseUrl = m_updater->hasUpdate() && !m_updater->release().htmlUrl.isEmpty()
+                ? m_updater->release().htmlUrl
+                : QStringLiteral("https://github.com/NaveenKumarYeluri/drishti-remote-linux/releases");
+            if (!QDesktopServices::openUrl(QUrl(releaseUrl))) {
+                statusBar()->showMessage(tr("Could not open the release page."), 4000);
+            }
             return;
         }
         QString error;
@@ -2176,20 +2189,29 @@ void MainWindow::refreshUpdateUi()
         m_checkUpdatesBtn->setText(phase == UpdateService::Phase::Checking ? tr("Checking...")
                                                                            : tr("Check now"));
     }
+    const bool appImage = m_updater->isAppImage();
     if (m_downloadUpdateBtn) {
         const bool canDownload = hasRelease && !staged && !skipped
             && (phase == UpdateService::Phase::UpdateAvailable
                 || (phase == UpdateService::Phase::Error && !m_updater->release().tarballUrl.isEmpty()));
-        m_downloadUpdateBtn->setVisible(hasRelease && !staged && phase != UpdateService::Phase::ReadyToInstall
+        m_downloadUpdateBtn->setVisible(!appImage && hasRelease && !staged
+                                        && phase != UpdateService::Phase::ReadyToInstall
                                         && phase != UpdateService::Phase::Installing);
         m_downloadUpdateBtn->setEnabled(canDownload && !busy);
         m_downloadUpdateBtn->setText(phase == UpdateService::Phase::Downloading ? tr("Downloading...")
                                                                                 : tr("Download update"));
     }
     if (m_installUpdateBtn) {
-        m_installUpdateBtn->setVisible(staged || phase == UpdateService::Phase::ReadyToInstall
-                                        || phase == UpdateService::Phase::Installing);
-        m_installUpdateBtn->setEnabled(staged && phase != UpdateService::Phase::Installing);
+        if (appImage) {
+            m_installUpdateBtn->setText(tr("Open release page"));
+            m_installUpdateBtn->setVisible(hasRelease && phase != UpdateService::Phase::Installing);
+            m_installUpdateBtn->setEnabled(hasRelease && !busy);
+        } else {
+            m_installUpdateBtn->setText(tr("Restart and install"));
+            m_installUpdateBtn->setVisible(staged || phase == UpdateService::Phase::ReadyToInstall
+                                            || phase == UpdateService::Phase::Installing);
+            m_installUpdateBtn->setEnabled(staged && phase != UpdateService::Phase::Installing);
+        }
     }
     if (m_skipUpdateBtn) {
         m_skipUpdateBtn->setVisible(hasRelease && !staged && phase != UpdateService::Phase::Installing);
@@ -2228,7 +2250,7 @@ void MainWindow::onUpdateCheckFinished(bool updateAvailable)
             statusBar()->showMessage(tr("Version %1 is available (skipped).").arg(version), 4000);
         } else {
             statusBar()->showMessage(tr("Drishti Remote %1 is available in Settings.").arg(version), 6000);
-            if (m_settings.autoDownloadUpdates) {
+            if (m_settings.autoDownloadUpdates && !m_updater->isAppImage()) {
                 m_updater->downloadUpdate();
             }
         }
