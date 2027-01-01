@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Drishti Remote
+GenericName=Remote Desktop
+Comment=Secure remote desktop and support
+Exec=DrishtiRemote
+Icon=drishti-remote
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=remote;desktop;support;screen;sharing;drishti;
+StartupNotify=true
+StartupWMClass=DrishtiRemote
+X-DrishtiRemote-Version=@VERSION@

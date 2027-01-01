@@ -6,6 +6,16 @@
 
 The controller uses protocol v1 from the [Windows edition](https://github.com/NaveenKumarYeluri/drishti-remote). The Linux build and relay are tested in CI; interactive Linux–Windows testing is still pending. See the [roadmap](docs/ROADMAP.md) for remaining hosting and viewer features.
 
+## Install a release build
+
+Each GitHub release provides self-contained Linux x64 assets (built and smoke-tested by CI) with matching `.sha256` files:
+
+- `DrishtiRemote-linux-x64.AppImage` — single-file app. Make it executable and run it; the AppImage mount is read-only, so updates are downloaded and replaced manually from the release page. It needs FUSE (or run with `APPIMAGE_EXTRACT_AND_RUN=1`).
+- `DrishtiRemote-linux-x64.tar.gz` — extract it and run `./install-desktop-entry.sh` to add the application-menu entry and icons, then launch `bin/DrishtiRemote`. The in-app updater can install tarball updates when the extracted folder is writable.
+- `DrishtiRelay-linux-x64.tar.gz` — self-contained relay server with its `lib/` folder and systemd unit; see [Self-hosting](docs/SELF_HOSTING.md).
+
+The app and relay archives bundle Qt, OpenSSL, and related runtime libraries; core desktop libraries (glibc, X11/Wayland client, graphics drivers, PulseAudio/PipeWire) are provided by the host system.
+
 ## Try the Linux controller
 
 Build from source using the dependencies in [Build and CI](docs/BUILD_AND_CI.md):
@@ -24,7 +34,7 @@ The Linux interface follows the Windows edition’s layout. Select Dark, Light, 
 
 The **View only** toggle on Connect defaults to off; turn it on when you only want to watch the remote screen. Encrypted in-session chat stays available in view-only sessions and is kept in memory only; messages are not saved. Clipboard sync for text, images, and copied files runs automatically in both directions during control sessions, with notices in the viewer for received clipboard files; copying diagnostics does not overwrite the remote clipboard. File transfer is available in the viewer: send one or more files from the **Send file** toolbar button or by dragging them onto the remote screen, accept or decline host offers with an optional **Auto-accept for this session**, and follow progress, Pause/Resume, Cancel, Retry, and shared-file history in the **Files** side tab. Remote system audio plays locally when the host shares it (with **Mute/Unmute** available in control and view-only sessions); if playback is unavailable on this PC, the viewer shows a notice once. Session recording is available from the viewer toolbar: choose **Record** to save the remote video stream locally as a `.drishtirec` file (video only; no audio, chat, clipboard, or files), with a `REC mm:ss` indicator while recording. Open **Recordings** to play, delete, or open the recordings folder, and to choose how many recent recordings to list (1–500; default 10). Recording is local-only, allowed in view-only sessions, and stops automatically when the session ends or the recording reaches its size/frame limit. A Linux desktop can run the controller on X11 or Wayland.
 
-Under **Settings**, **Start at login** creates or removes an XDG autostart entry. **Updates** checks public GitHub Releases (automatic checks are off by default; choose a frequency or **Check now**), downloads `DrishtiRemote-linux-x64.tar.gz`, verifies its SHA-256 checksum, and stages it safely under the XDG data directory; installing starts only when you choose **Restart and install**, and **Skip this version** hides that release. **Local relay server** starts, pauses, resumes, and stops the bundled or app-local `DrishtiRelay` with a random loopback-only control token and stops it when the app exits. **Diagnostics & logs** opens the rotating log folder or exports a sanitized text report, and **About → Environment** shows capture/input/audio capability diagnostics. Logs never contain passwords, one-time codes, SRP values, clipboard or chat contents, screen contents, or file bytes.
+Under **Settings**, **Start at login** creates or removes an XDG autostart entry. **Updates** checks public GitHub Releases (automatic checks are off by default; choose a frequency or **Check now**), downloads `DrishtiRemote-linux-x64.tar.gz`, verifies its SHA-256 checksum, and stages it safely under the XDG data directory; installing starts only when you choose **Restart and install**, and **Skip this version** hides that release. When running from an AppImage, **Open release page** is offered instead because the mounted AppDir is read-only; download and replace the AppImage manually. **Local relay server** starts, pauses, resumes, and stops the bundled or app-local `DrishtiRelay` with a random loopback-only control token and stops it when the app exits. **Diagnostics & logs** opens the rotating log folder or exports a sanitized text report, and **About → Environment** shows capture/input/audio capability diagnostics. Logs never contain passwords, one-time codes, SRP values, clipboard or chat contents, screen contents, or file bytes.
 
 ## Share your screen on X11
 

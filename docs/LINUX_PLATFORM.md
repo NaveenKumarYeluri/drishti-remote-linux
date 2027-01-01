@@ -119,8 +119,13 @@ Viewer session recording is implemented in the Qt app (`src/app/services/session
 
 ## Packaging integration
 
-- Current GitHub release assets are built by `scripts/package.sh` in CI: `DrishtiRemote-linux-x64.tar.gz` contains `bin/DrishtiRemote`, `relay/DrishtiRelay`, `share/applications/drishti-remote.desktop`, `README.md`, `NOTICE.md`, and `LICENSE`; `DrishtiRelay-linux-x64.tar.gz` contains `DrishtiRelay` (plus docs). Each has a `.sha256` file.
-- These archives depend on system Qt/OpenSSL/X11/PulseAudio libraries. Bundled libraries, `.desktop`/icon installation scripts, tag version stamping, and the AppImage are still planned; the in-app updater consumes the existing app tarball and its checksum.
+- GitHub release assets are built by `scripts/package.sh` in CI and stamp the release version into the app, relay responses/landing page, and desktop entry:
+  - `DrishtiRemote-linux-x64.tar.gz` contains `bin/DrishtiRemote`, `bin/qt.conf`, `relay/DrishtiRelay`, `lib/`, `plugins/`, `share/applications/drishti-remote.desktop`, `share/icons/hicolor/{16..256,scalable}`, and `install-desktop-entry.sh`, plus docs and a `.sha256` file.
+  - `DrishtiRemote-linux-x64.AppImage` is built from the same layout with an `AppRun` that sets `APPDIR`, `QT_PLUGIN_PATH`, and `QT_QPA_PLATFORM_PLUGIN_PATH`, plus a `.sha256` file.
+  - `DrishtiRelay-linux-x64.tar.gz` contains self-contained `DrishtiRelay` + `lib/`, `systemd/drishti-relay.service`, docs, and a `.sha256` file.
+- `scripts/bundle-runtime.sh` copies Qt plugins (XCB/XWayland, Wayland when installed, offscreen, image formats, SVG icon engine, XCB GL integrations) and shared libraries from `ldd` into `lib/`, writes `bin/qt.conf`, and rewrites RPATHs with `patchelf`. Qt/OpenSSL and related libraries are bundled; glibc, graphics/X11/Wayland client, audio server, and other base host libraries come from the system.
+- `scripts/install-desktop-entry.sh` installs the application-menu entry with a quoted absolute `Exec=`/`TryExec=`, installs SVG/PNG icons into `$XDG_DATA_HOME/icons/hicolor`, refreshes desktop/icon caches when available, and supports `--uninstall`. `DrishtiRemote` sets its desktop file name to `drishti-remote` so window/compositor association matches the entry. AppImage builds carry the desktop entry and `.DirIcon` for AppImage integration tools.
+- The app updater still consumes the release tarball and verifies SHA-256. For AppImage runs (`APPIMAGE` or AppImage mount path detected), Settings labels the action **Open release page** and `UpdateService::restartAndInstall` refuses in-app installation with a clear manual-update message because the AppImage mount is read-only; download and replace the AppImage manually. Tarball installs keep `Restart and install`.
 - The dev build is dynamically linked against the distro Qt; do not copy distro Qt libraries into the source tree.
 
 ## Troubleshooting
@@ -135,4 +140,4 @@ Viewer session recording is implemented in the Qt app (`src/app/services/session
 | "Start at login" is refused | The home directory or `~/.config/autostart` is not writable, or the app path is invalid. Create the folder with write access or disable the setting. |
 | Local relay will not start | The relay binary is missing/not executable, the state folder is unwritable, or port `47800` is already in use. Check the error text and `~/.local/state/drishti-remote/relay.err.log`. |
 | High CPU on 4K multi-monitor | Lower FPS/scale or capture a single monitor in the viewer's display selector; each frame still performs a full synchronous XGetImage on the capture worker. |
-| Qt platform plugin errors on startup | Current tarballs rely on system Qt; install the distro Qt runtime libraries. Dev builds use the system Qt as well. |
+| Qt platform plugin errors on startup | Tarballs and AppImages bundle Qt plugins and libraries under `plugins/` and `lib/`; run the bundled binary directly (not a copied executable outside its folder) and check `ldd bin/DrishtiRemote`. Dev builds use the system Qt, so install the distro Qt platform packages (XCB/Wayland) there. |

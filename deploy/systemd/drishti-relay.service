@@ -1,15 +1,20 @@
 [Unit]
 Description=Drishti Relay Server
-After=network.target
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
 User=drishti
 Group=drishti
-ExecStart=/usr/local/bin/DrishtiRelay
+WorkingDirectory=/opt/drishti-relay
+Environment=DRISHTI_URLS=0.0.0.0:47800
+ExecStart=/opt/drishti-relay/DrishtiRelay
 Restart=always
 RestartSec=5
 LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target

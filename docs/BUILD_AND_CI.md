@@ -12,6 +12,7 @@ Drishti Remote — Linux edition follows one rule: **GitHub Actions is the autho
 | OpenSSL | 3.x | distro OpenSSL 3 |
 | zlib | 1.x (app/tests only; update archive extraction) | distro zlib |
 | Linux headers | X11/Xtst/Xfixes/Xrandr, libpulse | runner packages |
+| Packaging tools | patchelf, desktop-file-utils, curl, python3 | Ubuntu runner packages |
 
 ## Local (capped) builds
 
@@ -37,18 +38,31 @@ Test binaries are QtTest executables. They run headless (no display required); s
 
 Do **not** run `scripts/package.sh`, AppImage tooling, or Docker builds locally on the constrained dev machine — CI does these.
 
+## Packaging and release assets
+
+Release packaging is scripted and validated in CI:
+
+- `scripts/package.sh <version>` validates the semantic version (or reads a `v*` tag), configures a Release build with `-DDRISHTI_VERSION=<version>` (stamped into the app, relay `/healthz`, `/api/info`, landing page, and desktop entry), and produces three artifacts plus `.sha256` files under `dist/`.
+- `scripts/bundle-runtime.sh` copies the Qt platform/imageformat/iconengine/Wayland plugins and the shared libraries reported by `ldd` into `lib/`, writes `bin/qt.conf`, and rewrites RPATHs with `patchelf` so both the app and relay resolve their bundled Qt/OpenSSL libraries. Host base libraries (glibc, X11/Wayland client, graphics drivers, PulseAudio/PipeWire) are deliberately not bundled.
+- `scripts/build-appimage.sh` stages an AppDir with `AppRun` from the same bundle and builds `DrishtiRemote-linux-x64.AppImage` with pinned appimagetool `1.9.1` (verified SHA-256, extracted to avoid needing FUSE on runners).
+- `scripts/install-desktop-entry.sh` installs the tarball's desktop entry and icons under `$XDG_DATA_HOME` with quoted absolute `Exec=`/`TryExec=` paths and updates desktop/icon caches; `--uninstall` removes them.
+- `scripts/smoke-package.sh dist <version>` verifies checksums, archive layout, desktop entry validation/stamping, bundled-library resolution, offscreen startup and version logging for both tarball and AppImage, relay `/healthz` and landing-page version, and desktop entry install/uninstall.
+
+AppImage builds cannot install updates into their read-only mount; the app detects the runtime and directs the user to the release page for manual replacement. Tarball installs keep the verified `Restart and install` flow. Publishing a `v*` tag and verifying the published assets end-to-end is the remaining release step.
+
 ## CI (`.github/workflows/ci.yml`)
 
-Triggered by pushes and pull requests targeting `main` or `master`. The workflow configures a Debug build on Ubuntu 24.04, builds with two jobs, runs CTest, then builds the Alpine relay image and checks `/healthz`.
+Triggered by pushes and pull requests targeting `main` or `master`. It configures a Debug build on Ubuntu 24.04, builds with two jobs, runs CTest, builds the Alpine relay image and checks `/healthz`, and runs a `package-smoke` job that builds the release tarballs/AppImage and runs `scripts/smoke-package.sh`.
 
 ## Release (`.github/workflows/release.yml`)
 
-Pushing a `v*` tag triggers a Release build and uploads the following archives with SHA-256 files:
+Pushing a `v*` tag triggers a Release build with the tag version (without the leading `v`), smoke tests the artifacts, and uploads the following files to the GitHub Release:
 
-- `DrishtiRemote-linux-x64.tar.gz` contains `bin/DrishtiRemote`, `relay/DrishtiRelay`, and a desktop entry under `share/applications/`.
-- `DrishtiRelay-linux-x64.tar.gz` contains `DrishtiRelay`.
+- `DrishtiRemote-linux-x64.tar.gz` — self-contained bundle with `bin/DrishtiRemote`, `relay/DrishtiRelay`, `lib/`, `plugins/`, `bin/qt.conf`, desktop entry, icons, and `install-desktop-entry.sh`, plus `.sha256`.
+- `DrishtiRemote-linux-x64.AppImage` — single-file app built from the same bundle, plus `.sha256`. In-app installation is disabled for AppImage runs; updates are manual.
+- `DrishtiRelay-linux-x64.tar.gz` — self-contained relay with `DrishtiRelay`, `lib/`, `systemd/drishti-relay.service`, and docs, plus `.sha256`.
 
-These archives currently depend on system libraries. The workflow does not stamp the tag version into the binaries or produce an AppImage. Those items and a clean-system release smoke test are pending; see [ROADMAP.md](ROADMAP.md).
+Publishing a pre-release tag and verifying the published assets on clean systems remains pending; see [ROADMAP.md](ROADMAP.md).
 
 ## Troubleshooting
 
@@ -57,4 +71,6 @@ These archives currently depend on system libraries. The workflow does not stamp
 - **OpenSSL not found:** install `libssl-dev` / `openssl`; CMake needs the `OpenSSL::SSL` and `OpenSSL::Crypto` targets.
 - **Desktop build dependencies missing:** on Ubuntu 24.04, install `qt6-base-dev qt6-websockets-dev qt6-svg-dev libssl-dev zlib1g-dev libx11-dev libxtst-dev libxfixes-dev libxrandr-dev libpulse-dev` along with `cmake` and `g++`. Disable `DRISHTI_BUILD_APP` for a relay-only build (that build does not need zlib).
 - **Tests fail to start with "could not connect to display":** run with `QT_QPA_PLATFORM=offscreen`; tests that truly need a display are gated by `DRISHTI_LINUX_E2E`.
-- **Bundled binary reports missing libraries:** `ldd ./DrishtiRemote | grep "not found"`; install the corresponding runtime libraries.
+- **Packaging cannot find Qt plugins or `patchelf`:** install `patchelf` and Qt base/SVG/Wayland dev packages (or set `QT_PLUGIN_DIR`); `scripts/bundle-runtime.sh` fails loudly if no X11/Wayland platform plugin is available.
+- **Bundled binary reports missing libraries:** `ldd ./bin/DrishtiRemote | grep "not found"`; bundled Qt/OpenSSL resolve from `lib/`, while host base libraries (glibc, X11/Wayland client, graphics drivers, PulseAudio/PipeWire) must be installed on the target system.
+- **AppImage does not start:** install FUSE, or run `APPIMAGE_EXTRACT_AND_RUN=1 ./DrishtiRemote-linux-x64.AppImage`; **Settings → Updates** offers **Open release page** instead of in-app installation.

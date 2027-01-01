@@ -16,10 +16,13 @@ jobs:
       - name: Install Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake g++ libssl-dev qt6-base-dev qt6-websockets-dev qt6-svg-dev qt6-multimedia-dev libpulse-dev libpipewire-0.3-dev libx11-dev libxrandr-dev libxfixes-dev libxtst-dev
+          sudo apt-get install -y cmake g++ libssl-dev zlib1g-dev qt6-base-dev qt6-websockets-dev qt6-svg-dev qt6-wayland libpulse-dev libpipewire-0.3-dev libx11-dev libxrandr-dev libxfixes-dev libxtst-dev patchelf desktop-file-utils curl python3
 
       - name: Package Release
-        run: ./scripts/package.sh
+        run: ./scripts/package.sh "${GITHUB_REF_NAME#v}"
+
+      - name: Smoke Test Release Packages
+        run: ./scripts/smoke-package.sh dist "${GITHUB_REF_NAME#v}"
 
       - name: Upload Release Assets
         uses: softprops/action-gh-release@v2
@@ -27,6 +30,8 @@ jobs:
           files: |
             dist/DrishtiRemote-linux-x64.tar.gz
             dist/DrishtiRemote-linux-x64.tar.gz.sha256
+            dist/DrishtiRemote-linux-x64.AppImage
+            dist/DrishtiRemote-linux-x64.AppImage.sha256
             dist/DrishtiRelay-linux-x64.tar.gz
             dist/DrishtiRelay-linux-x64.tar.gz.sha256
           generate_release_notes: true

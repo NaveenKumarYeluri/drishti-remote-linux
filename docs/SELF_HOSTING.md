@@ -4,7 +4,7 @@ Drishti Remote works without a server on a LAN (direct TCP + discovery). For con
 
 ## Requirements
 
-- A host with Docker, or Linux with a `DrishtiRelay` build and its system runtime libraries.
+- A host with Docker, or Linux x64 with a `DrishtiRelay` build or the self-contained `DrishtiRelay-linux-x64.tar.gz` release archive (bundles Qt/OpenSSL in `lib/`; glibc, libstdc++, libz, and base system libraries come from the host).
 - An inbound TCP port for WebSockets: `47800` by default.
 - Optional: an inbound UDP port on the same relay host for P2P hole punching endpoint reflection: `47800` by default (the same numeric port as the WebSocket port, or set `DRISHTI_UDP_PORT`). Without it, sessions still work through the relay; P2P is simply not attempted.
 - For internet use, a DNS name and TLS certificate. Use `wss://` in the app.
@@ -51,7 +51,16 @@ docker compose up -d
 
 ## Option B: release binary
 
-Download `DrishtiRelay-linux-x64.tar.gz` from the [releases page](https://github.com/NaveenKumarYeluri/drishti-remote-linux/releases), extract it, and run `./DrishtiRelay` (or `./relay/DrishtiRelay` inside the app tarball). The archive requires the Qt and OpenSSL runtime libraries.
+Download `DrishtiRelay-linux-x64.tar.gz` from the [releases page](https://github.com/NaveenKumarYeluri/drishti-remote-linux/releases) and extract it:
+
+```bash
+tar -xzf DrishtiRelay-linux-x64.tar.gz
+sudo mkdir -p /opt/drishti-relay
+sudo cp -a DrishtiRelay-linux-x64/. /opt/drishti-relay/
+sudo cp /opt/drishti-relay/systemd/drishti-relay.service /etc/systemd/system/
+```
+
+Run `/opt/drishti-relay/DrishtiRelay` directly, or as `/opt/drishti-relay/relay/DrishtiRelay` inside the extracted `DrishtiRemote-linux-x64.tar.gz` app bundle. Keep the `lib/` directory next to the binary; the archive bundles its Qt and OpenSSL runtime libraries, while base system libraries are provided by the host.
 
 Configuration (environment variables):
 
@@ -60,22 +69,24 @@ Configuration (environment variables):
 - `DRISHTI_CONTROL_TOKEN` enables the loopback-only `POST /internal/control` lifecycle endpoint (`pause`, `resume`, `shutdown`) authenticated by the `X-Drishti-Control-Token` header. Leave it unset for normal standalone/Docker deployments.
 - The app's Relay URL is separate: set it in Drishti Remote → Settings → Relay URL.
 
-Example systemd unit (`/etc/systemd/system/drishti-relay.service`; a copy lives in `deploy/systemd/`):
+Shipped systemd unit (`/etc/systemd/system/drishti-relay.service`; the release archive copies it under `systemd/` and the repository copy lives in `deploy/systemd/`):
 
 ```ini
 [Unit]
-Description=Drishti Remote relay server
+Description=Drishti Relay Server
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 User=drishti
+Group=drishti
 WorkingDirectory=/opt/drishti-relay
 Environment=DRISHTI_URLS=0.0.0.0:47800
 ExecStart=/opt/drishti-relay/DrishtiRelay
 Restart=always
-RestartSec=3
+RestartSec=5
+LimitNOFILE=65536
 NoNewPrivileges=true
 PrivateTmp=true
 
@@ -132,7 +143,7 @@ P2P hole punching uses UDP reflection directly on the relay host, not through th
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /` | Static landing page with brand mark |
+| `GET /` | Static landing page with brand mark and stamped server version |
 | `GET /favicon.svg` | Vector brand icon |
 | `GET /favicon.ico` | Multi-size ICO brand icon |
 | `GET /healthz` | JSON status with paused flag, online hosts, active session counts, and `udpPort` (null when P2P reflection is off) |
