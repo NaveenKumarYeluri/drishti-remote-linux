@@ -8,7 +8,7 @@
 
 class QFile;
 class QNetworkAccessManager;
-class QNetworkReply;
+#include <QNetworkReply>
 
 namespace drishti {
 

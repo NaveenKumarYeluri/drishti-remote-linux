@@ -6,7 +6,7 @@
 #include <QUrl>
 
 class QNetworkAccessManager;
-class QNetworkReply;
+#include <QNetworkReply>
 
 namespace drishti {
 
