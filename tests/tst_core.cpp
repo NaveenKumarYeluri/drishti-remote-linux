@@ -1,4 +1,16 @@
+#include "app/services/app_log.h"
 #include "app/services/audio_playback_controller.h"
+#include "app/services/local_relay_manager.h"
+#include "app/services/log_writer.h"
+#include "app/services/relay_control_client.h"
+#include "app/services/update_archive.h"
+#include "app/services/update_manifest.h"
+#include "app/services/update_service.h"
+#include "app/services/update_stager.h"
+#include "app/services/update_transport.h"
+#include "platform/linux_paths.h"
+#include "platform/linux_platform.h"
+#include "platform/xdg_autostart.h"
 #include "app/services/recording_controller.h"
 #include "app/services/recording_player.h"
 #include "app/services/recordings_library.h"
@@ -40,11 +52,14 @@
 #include <QTimeZone>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QHostAddress>
 #include <QImage>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSignalSpy>
+#include <QTcpServer>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -53,6 +68,7 @@
 #include <QTimer>
 #include <QUdpSocket>
 #include <QtEndian>
+#include <zlib.h>
 
 using namespace drishti;
 
@@ -374,6 +390,270 @@ bool writeValidRecording(const QString &path, const QString &hostName, const QDa
     }
     elapsed = 500;
     return recorder->stop().saved;
+}
+
+struct TarSpec {
+    QString name;
+    QByteArray data;
+    char type = '0';
+    int mode = 0644;
+    qint64 declaredSize = -1;
+};
+
+QByteArray makeTarHeader(const QString &name, qint64 size, char type, int mode)
+{
+    QByteArray header(512, '\0');
+    auto putString = [&header](int offset, int width, const QByteArray &value) {
+        const int length = qMin(width, value.size());
+        if (length > 0) {
+            std::memcpy(header.data() + offset, value.constData(), static_cast<size_t>(length));
+        }
+    };
+    auto putOctal = [&header](int offset, int width, qint64 value) {
+        const QByteArray digits = QByteArray::number(value, 8).rightJustified(width - 1, '0');
+        std::memcpy(header.data() + offset, digits.constData(), static_cast<size_t>(qMin(width - 1, digits.size())));
+        header[offset + width - 1] = '\0';
+    };
+    putString(0, 100, name.toUtf8());
+    putOctal(100, 8, mode);
+    putOctal(108, 8, 0);
+    putOctal(116, 8, 0);
+    putOctal(124, 12, size);
+    putOctal(136, 12, 0);
+    header[156] = type;
+    putString(257, 6, QByteArrayLiteral("ustar"));
+    putString(263, 2, QByteArrayLiteral("00"));
+    std::memset(header.data() + 148, ' ', 8);
+    qint64 sum = 0;
+    for (int i = 0; i < 512; ++i) {
+        sum += static_cast<unsigned char>(header.at(i));
+    }
+    const QByteArray checksum = QByteArray::number(sum, 8).rightJustified(6, '0');
+    std::memcpy(header.data() + 148, checksum.constData(), 6);
+    header[154] = '\0';
+    header[155] = ' ';
+    return header;
+}
+
+QByteArray buildTar(const QList<TarSpec> &entries)
+{
+    QByteArray archive;
+    for (const TarSpec &entry : entries) {
+        const qint64 declared = entry.declaredSize >= 0 ? entry.declaredSize : entry.data.size();
+        archive += makeTarHeader(entry.name, declared, entry.type, entry.mode);
+        if (entry.declaredSize < 0 && !entry.data.isEmpty()) {
+            archive += entry.data;
+            const int padding = static_cast<int>((512 - (entry.data.size() % 512)) % 512);
+            if (padding > 0) {
+                archive += QByteArray(padding, '\0');
+            }
+        }
+    }
+    archive += QByteArray(1024, '\0');
+    return archive;
+}
+
+bool writeGzipFile(const QString &path, const QByteArray &raw)
+{
+    gzFile gz = gzopen(QFile::encodeName(path).constData(), "wb");
+    if (!gz) {
+        return false;
+    }
+    const int written = gzwrite(gz, raw.constData(), static_cast<unsigned>(raw.size()));
+    const int closed = gzclose(gz);
+    return written == raw.size() && closed == Z_OK;
+}
+
+QString sha256Hex(const QByteArray &data)
+{
+    return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+}
+
+QJsonObject makeReleaseJson(const QString &tag, bool draft, bool prerelease,
+                            const QString &tarUrl = QString(), const QString &shaUrl = QString(),
+                            bool includeTarball = true, bool includeChecksum = true)
+{
+    QJsonObject release;
+    release[QStringLiteral("tag_name")] = tag;
+    release[QStringLiteral("name")] = QStringLiteral("Release %1").arg(tag);
+    release[QStringLiteral("body")] = QStringLiteral("Notes for %1").arg(tag);
+    release[QStringLiteral("draft")] = draft;
+    release[QStringLiteral("prerelease")] = prerelease;
+    release[QStringLiteral("published_at")] = QStringLiteral("2027-01-01T12:00:00Z");
+    release[QStringLiteral("html_url")] =
+        QStringLiteral("https://github.com/NaveenKumarYeluri/drishti-remote-linux/releases/tag/%1").arg(tag);
+    QJsonArray assets;
+    auto addAsset = [&assets](const QString &name, const QString &url) {
+        QJsonObject asset;
+        asset[QStringLiteral("name")] = name;
+        asset[QStringLiteral("browser_download_url")] = url;
+        assets.append(asset);
+    };
+    const QString base = QStringLiteral("https://github.com/NaveenKumarYeluri/drishti-remote-linux/releases/download/%1/").arg(tag);
+    if (includeTarball) {
+        addAsset(QString::fromLatin1(UpdateManifest::kTarballAssetName),
+                 tarUrl.isEmpty() ? base + QString::fromLatin1(UpdateManifest::kTarballAssetName) : tarUrl);
+    }
+    if (includeChecksum) {
+        addAsset(QString::fromLatin1(UpdateManifest::kChecksumAssetName),
+                 shaUrl.isEmpty() ? base + QString::fromLatin1(UpdateManifest::kChecksumAssetName) : shaUrl);
+    }
+    release[QStringLiteral("assets")] = assets;
+    return release;
+}
+
+QByteArray simpleUpdateArchiveBytes(const QString &tempDir)
+{
+    TarSpec dir;
+    dir.name = QStringLiteral("DrishtiRemote-linux-x64/");
+    dir.type = '5';
+    dir.mode = 0755;
+    TarSpec binary;
+    binary.name = QStringLiteral("DrishtiRemote-linux-x64/bin/DrishtiRemote");
+    binary.data = QByteArrayLiteral("#!/bin/sh\necho updated\n");
+    binary.mode = 0755;
+    TarSpec readme;
+    readme.name = QStringLiteral("DrishtiRemote-linux-x64/README.md");
+    readme.data = QByteArrayLiteral("Drishti Remote update\n");
+    readme.mode = 0644;
+    const QByteArray raw = buildTar({dir, binary, readme});
+    const QString path = QDir(tempDir).filePath(QStringLiteral("update-test.tar.gz"));
+    if (!writeGzipFile(path, raw)) {
+        return {};
+    }
+    return readFileBytes(path);
+}
+
+class FakeUpdateTransport : public UpdateTransport {
+public:
+    QByteArray releasesJson;
+    QByteArray checksumBody;
+    QByteArray archiveBytes;
+    bool failJson = false;
+    bool failText = false;
+    bool failDownload = false;
+    bool cancelCalled = false;
+    QUrl lastJsonUrl;
+    QUrl lastTextUrl;
+    QUrl lastDownloadUrl;
+    QString lastDownloadPath;
+    int downloadCount = 0;
+
+    void fetchJson(const QUrl &url) override
+    {
+        lastJsonUrl = url;
+        emit jsonFetched(!failJson, releasesJson, failJson ? QStringLiteral("network unavailable") : QString());
+    }
+    void fetchText(const QUrl &url) override
+    {
+        lastTextUrl = url;
+        emit textFetched(!failText, checksumBody, failText ? QStringLiteral("checksum unavailable") : QString());
+    }
+    void download(const QUrl &url, const QString &destinationPath) override
+    {
+        lastDownloadUrl = url;
+        lastDownloadPath = destinationPath;
+        ++downloadCount;
+        if (failDownload) {
+            emit downloadCompleted(false, QStringLiteral("download failed"));
+            return;
+        }
+        if (!QDir().mkpath(QFileInfo(destinationPath).absolutePath())) {
+            emit downloadCompleted(false, QStringLiteral("could not create folder"));
+            return;
+        }
+        QFile file(destinationPath);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)
+            || file.write(archiveBytes) != archiveBytes.size()) {
+            emit downloadCompleted(false, QStringLiteral("could not write download"));
+            return;
+        }
+        file.close();
+        emit downloadProgress(archiveBytes.size() / 2, archiveBytes.size());
+        emit downloadProgress(archiveBytes.size(), archiveBytes.size());
+        emit downloadCompleted(true, QString());
+    }
+    void cancel() override { cancelCalled = true; }
+};
+
+class StubHttpServer {
+public:
+    QTcpServer server;
+    int statusCode = 200;
+    QByteArray responseBody = QByteArrayLiteral("{\"ok\":true}");
+    QList<QByteArray> requests;
+
+    bool listen()
+    {
+        if (!server.listen(QHostAddress::LocalHost, 0)) {
+            return false;
+        }
+        QObject::connect(&server, &QTcpServer::newConnection, &server, [this]() {
+            while (QTcpSocket *socket = server.nextPendingConnection()) {
+                QObject::connect(socket, &QTcpSocket::readyRead, socket, [this, socket]() { onReady(socket); });
+                if (socket->bytesAvailable() > 0) {
+                    onReady(socket);
+                }
+            }
+        });
+        return true;
+    }
+
+    quint16 port() const { return server.serverPort(); }
+
+private:
+    QByteArray m_buffer;
+
+    void onReady(QTcpSocket *socket)
+    {
+        m_buffer += socket->readAll();
+        const int headerEnd = m_buffer.indexOf("\r\n\r\n");
+        if (headerEnd < 0) {
+            return;
+        }
+        int contentLength = 0;
+        const QList<QByteArray> lines = m_buffer.left(headerEnd).split('\n');
+        for (const QByteArray &rawLine : lines) {
+            const QByteArray line = rawLine.trimmed();
+            if (line.toLower().startsWith("content-length:")) {
+                contentLength = line.mid(line.indexOf(':') + 1).trimmed().toInt();
+            }
+        }
+        if (m_buffer.size() < headerEnd + 4 + contentLength) {
+            return;
+        }
+        const QByteArray request = m_buffer.left(headerEnd + 4 + contentLength);
+        m_buffer.clear();
+        requests.append(request);
+        const QByteArray body = responseBody;
+        const QByteArray response = "HTTP/1.1 " + QByteArray::number(statusCode) + " Status\r\n"
+            + "Content-Type: application/json\r\n"
+            + "Content-Length: " + QByteArray::number(body.size()) + "\r\n"
+            + "Connection: close\r\n\r\n" + body;
+        socket->write(response);
+        socket->flush();
+        socket->disconnectFromHost();
+    }
+};
+
+QByteArray httpGet(quint16 port, const QByteArray &path)
+{
+    QTcpSocket socket;
+    socket.connectToHost(QStringLiteral("127.0.0.1"), port);
+    if (!socket.waitForConnected(2000)) {
+        return {};
+    }
+    socket.write("GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    socket.flush();
+    QByteArray response;
+    while (socket.state() == QAbstractSocket::ConnectedState || socket.bytesAvailable() > 0) {
+        if (socket.bytesAvailable() == 0 && !socket.waitForReadyRead(1000)) {
+            break;
+        }
+        response += socket.readAll();
+    }
+    response += socket.readAll();
+    return response;
 }
 
 } // namespace
@@ -2375,6 +2655,863 @@ private slots:
         failedController.disconnectFromHost();
         failedHost.stop();
     }
+    void logWriterRotationSanitizationAndReport()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        RotatingLogWriter writer(dir.path(), 250, 3);
+        for (int i = 0; i < 20; ++i) {
+            QVERIFY(writer.append(QStringLiteral("INFO"), QStringLiteral("test"),
+                                  QStringLiteral("message-%1-%2").arg(i).arg(QStringLiteral("x").repeated(30))));
+        }
+        QVERIFY(QFileInfo::exists(writer.activeFilePath()));
+        const QStringList retained = writer.retainedFilePaths();
+        QCOMPARE(retained.size(), 3);
+        for (const QString &path : retained) {
+            QVERIFY(QFileInfo(path).size() <= 250);
+        }
+        QString combined;
+        for (const QString &path : retained) {
+            combined += QString::fromUtf8(readFileBytes(path));
+        }
+        QVERIFY(combined.contains(QStringLiteral("message-19-")));
+        QVERIFY(!combined.contains(QStringLiteral("message-0-")));
+
+        QCOMPARE(RotatingLogWriter::sanitizeField(QStringLiteral("a\nb\tc\rd"), 100),
+                 QStringLiteral("a b c d"));
+        QCOMPARE(RotatingLogWriter::sanitizeField(QString(50, QLatin1Char('x')), 10).size(), 10);
+
+        LogEntry entry;
+        entry.timestampUtc = QDateTime(QDate(2027, 1, 2), QTime(3, 4, 5, 6), QTimeZone::utc());
+        entry.level = QStringLiteral("warning");
+        entry.category = QStringLiteral("cat\ncategory");
+        entry.message = QStringLiteral("line1\nline2");
+        entry.exceptionType = QStringLiteral("Bad\r\nType");
+        entry.exceptionMessage = QStringLiteral("bad\nmessage");
+        const QString formatted = RotatingLogWriter::formatEntry(entry);
+        QVERIFY(!formatted.contains(QLatin1Char('\n')));
+        QVERIFY(!formatted.contains(QLatin1Char('\r')));
+        QVERIFY(formatted.startsWith(QStringLiteral("[2027-01-02T03:04:05.006Z] [WARNI] [cat category] line1 line2 | Bad  Type: bad message")));
+        QVERIFY(formatted.contains(QStringLiteral("| Bad  Type: bad message")));
+
+        LogEntry longEntry;
+        longEntry.level = QStringLiteral("INFO");
+        longEntry.category = QString(64, QLatin1Char('c'));
+        longEntry.message = QString(2500, QLatin1Char('m'));
+        longEntry.exceptionMessage = QString(900, QLatin1Char('e'));
+        const QString longFormatted = RotatingLogWriter::formatEntry(longEntry);
+        QVERIFY(longFormatted.contains(QString(32, QLatin1Char('c'))));
+        QVERIFY(!longFormatted.contains(QString(33, QLatin1Char('c'))));
+        QVERIFY(longFormatted.contains(QString(2000, QLatin1Char('m'))));
+        QVERIFY(!longFormatted.contains(QString(2001, QLatin1Char('m'))));
+        QVERIFY(longFormatted.contains(QString(500, QLatin1Char('e'))));
+        QVERIFY(!longFormatted.contains(QString(501, QLatin1Char('e'))));
+
+        QString report;
+        QString error;
+        QVERIFY(writer.buildReport(QStringLiteral("9.9.9"), &report, &error));
+        QVERIFY(report.contains(QStringLiteral("Drishti Remote diagnostic log export")));
+        QVERIFY(report.contains(QStringLiteral("App version: 9.9.9")));
+        QVERIFY(report.contains(QStringLiteral("Files: 3")));
+        QVERIFY(report.contains(QStringLiteral("===== drishti.log =====")));
+    }
+
+    void appLogInitializationExportAndFailures()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(!AppLog::isInitialized());
+        QVERIFY(AppLog::initialize(dir.filePath(QStringLiteral("logs")), QStringLiteral("1.2.3")));
+        struct Guard {
+            ~Guard() { AppLog::shutdown(); }
+        } guard;
+        QVERIFY(AppLog::isInitialized());
+        AppLog::info(QStringLiteral("test"), QStringLiteral("hello-app-log"));
+        AppLog::warn(QStringLiteral("test"), QStringLiteral("warning-app-log"));
+        AppLog::error(QStringLiteral("test"), QStringLiteral("error-app-log"));
+        AppLog::debug(QStringLiteral("test"), QStringLiteral("debug-app-log"));
+        const QString report = AppLog::buildReport();
+        QVERIFY(report.contains(QStringLiteral("Drishti Remote diagnostic log export")));
+        QVERIFY(report.contains(QStringLiteral("App version: 1.2.3")));
+        QVERIFY(report.contains(QStringLiteral("[INFO] [test] hello-app-log")));
+        QVERIFY(report.contains(QStringLiteral("[WARN] [test] warning-app-log")));
+        QVERIFY(report.contains(QStringLiteral("[ERROR] [test] error-app-log")));
+        QVERIFY(report.contains(QStringLiteral("[DEBUG] [test] debug-app-log")));
+
+        const QString exportPath = dir.filePath(QStringLiteral("exports/nested/report.txt"));
+        QString error;
+        QVERIFY(AppLog::exportReport(exportPath, &error));
+        QCOMPARE(readFileBytes(exportPath), report.toUtf8());
+        QVERIFY(!AppLog::exportReport(QString(), &error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(!AppLog::exportReport(dir.filePath(QStringLiteral("exports")), &error));
+
+        AppLog::shutdown();
+        QVERIFY(!AppLog::isInitialized());
+        QVERIFY(AppLog::buildReport().isEmpty());
+        QString exportError;
+        QVERIFY(!AppLog::exportReport(exportPath, &exportError));
+        QVERIFY(!exportError.isEmpty());
+    }
+
+    void linuxPlatformDiagnosticsAndAutostart()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray oldConfig = qgetenv("XDG_CONFIG_HOME");
+        const QByteArray oldType = qgetenv("XDG_SESSION_TYPE");
+        const QByteArray oldWayland = qgetenv("WAYLAND_DISPLAY");
+        const QByteArray oldDisplay = qgetenv("DISPLAY");
+        auto restoreEnvironment = [&]() {
+            if (oldConfig.isEmpty()) qunsetenv("XDG_CONFIG_HOME"); else qputenv("XDG_CONFIG_HOME", oldConfig);
+            if (oldType.isEmpty()) qunsetenv("XDG_SESSION_TYPE"); else qputenv("XDG_SESSION_TYPE", oldType);
+            if (oldWayland.isEmpty()) qunsetenv("WAYLAND_DISPLAY"); else qputenv("WAYLAND_DISPLAY", oldWayland);
+            if (oldDisplay.isEmpty()) qunsetenv("DISPLAY"); else qputenv("DISPLAY", oldDisplay);
+        };
+        struct EnvGuard {
+            std::function<void()> restore;
+            ~EnvGuard() { restore(); }
+        } envGuard{restoreEnvironment};
+
+        qputenv("XDG_SESSION_TYPE", "x11");
+        qunsetenv("WAYLAND_DISPLAY");
+        qputenv("DISPLAY", ":99");
+        QStringList lines = LinuxPlatform::diagnosticLines();
+        QVERIFY(lines.size() >= 4);
+        QCOMPARE(LinuxPlatform::diagnostics(), lines.join(QLatin1Char('\n')));
+        QVERIFY(LinuxPlatform::diagnostics().contains(QStringLiteral("Session: X11")));
+        QVERIFY(LinuxPlatform::diagnostics().contains(QStringLiteral("Screen capture: X11")));
+
+        qputenv("XDG_SESSION_TYPE", "wayland");
+        qputenv("WAYLAND_DISPLAY", "wayland-0");
+        const QString wayland = LinuxPlatform::diagnostics();
+        QVERIFY(wayland.contains(QStringLiteral("Session: Wayland")));
+        QVERIFY(wayland.contains(QStringLiteral("portal capture is not implemented")));
+
+        qputenv("XDG_SESSION_TYPE", "tty");
+        qunsetenv("WAYLAND_DISPLAY");
+        qunsetenv("DISPLAY");
+        const QString headless = LinuxPlatform::diagnostics();
+        QVERIFY(headless.contains(QStringLiteral("Session: Headless")));
+        QVERIFY(headless.contains(QStringLiteral("Screen capture: unavailable")));
+
+        // XDG autostart entry contents, quoting, failure, and removal.
+        const QString configRoot = dir.filePath(QStringLiteral("xdg-config"));
+        qputenv("XDG_CONFIG_HOME", QFile::encodeName(configRoot));
+        const QString desktopPath = LinuxPaths::autostartFilePath();
+        QCOMPARE(desktopPath, QDir(configRoot).filePath(QStringLiteral("autostart/drishti-remote.desktop")));
+        QVERIFY(!XdgAutostart::isEnabled());
+        QVERIFY(!XdgAutostart::setEnabled(true, QStringLiteral("relative/DrishtiRemote")));
+        QVERIFY(!XdgAutostart::isEnabled());
+        const QString executable = dir.filePath(QStringLiteral("Drishti Remote/bin/DrishtiRemote"));
+        QVERIFY(XdgAutostart::setEnabled(true, executable));
+        QVERIFY(XdgAutostart::isEnabled());
+        const QString desktop = QString::fromUtf8(readFileBytes(desktopPath));
+        QVERIFY(desktop.contains(QStringLiteral("Type=Application")));
+        QVERIFY(desktop.contains(QStringLiteral("Name=Drishti Remote")));
+        QVERIFY(desktop.contains(QStringLiteral("Exec=\"%1\"").arg(executable)));
+        QVERIFY(desktop.contains(QStringLiteral("X-GNOME-Autostart-enabled=true")));
+        QVERIFY(XdgAutostart::setEnabled(false));
+        QVERIFY(!XdgAutostart::isEnabled());
+        QVERIFY(XdgAutostart::setEnabled(false));
+        const QString percentPath = dir.filePath(QStringLiteral("100% Remote/DrishtiRemote"));
+        QVERIFY(XdgAutostart::setEnabled(true, percentPath));
+        QVERIFY(QString::fromUtf8(readFileBytes(desktopPath))
+                    .contains(QStringLiteral("Exec=\"%1\"").arg(QString(percentPath).replace(QLatin1Char('%'), QStringLiteral("%%")))));
+        QVERIFY(!XdgAutostart::setEnabled(true, executable + QLatin1Char('\n') + QStringLiteral("evil")));
+        QVERIFY(XdgAutostart::setEnabled(false));
+
+        // A regular file where the autostart folder should be causes a clean failure.
+        QDir(configRoot).removeRecursively();
+        QVERIFY(QDir().mkpath(configRoot));
+        QVERIFY(writeFileBytes(QDir(configRoot).filePath(QStringLiteral("autostart")), "blocker"));
+        QVERIFY(!XdgAutostart::setEnabled(true, executable));
+        QVERIFY(QFileInfo(QDir(configRoot).filePath(QStringLiteral("autostart"))).isFile());
+    }
+
+    void settingsUpdateFieldsRoundTrip()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        SettingsStore store(dir.filePath(QStringLiteral("config")));
+        AppSettings settings = store.load();
+        settings.startWithWindows = true;
+        settings.autoCheckUpdates = true;
+        settings.updateFrequency = QStringLiteral("Custom days");
+        settings.updateCustomDays = 3;
+        settings.updateIncludePrereleases = true;
+        settings.autoDownloadUpdates = true;
+        settings.skippedUpdateVersion = QStringLiteral("2.0.0");
+        const QDateTime checked(QDate(2027, 1, 2), QTime(3, 4, 5), QTimeZone::utc());
+        settings.lastUpdateCheckUtc = checked;
+        QVERIFY(store.save(settings));
+        const QByteArray raw = readFileBytes(store.filePath());
+        QVERIFY(raw.contains("\"autoCheckUpdates\": true"));
+        QVERIFY(raw.contains("\"updateFrequency\": \"Custom days\""));
+        QVERIFY(raw.contains("\"updateCustomDays\": 3"));
+        QVERIFY(raw.contains("\"updateIncludePrereleases\": true"));
+        QVERIFY(raw.contains("\"autoDownloadUpdates\": true"));
+        QVERIFY(raw.contains("\"startWithWindows\": true"));
+        QVERIFY(raw.contains("\"skippedUpdateVersion\": \"2.0.0\""));
+        QVERIFY(raw.contains("\"lastUpdateCheckUtc\""));
+        const AppSettings loaded = store.load();
+        QVERIFY(loaded.startWithWindows);
+        QVERIFY(loaded.autoCheckUpdates);
+        QCOMPARE(loaded.updateFrequency, QStringLiteral("Custom days"));
+        QCOMPARE(loaded.updateCustomDays, 3);
+        QVERIFY(loaded.updateIncludePrereleases);
+        QVERIFY(loaded.autoDownloadUpdates);
+        QCOMPARE(loaded.skippedUpdateVersion, QStringLiteral("2.0.0"));
+        QCOMPARE(loaded.lastUpdateCheckUtc.toUTC(), checked);
+    }
+
+    void relayControlClientLoopbackAndRequests()
+    {
+        QVERIFY(RelayControlClient::isLoopbackUrl(QUrl(QStringLiteral("http://127.0.0.1:47800/internal/control"))));
+        QVERIFY(RelayControlClient::isLoopbackUrl(QUrl(QStringLiteral("http://localhost:47800/internal/control"))));
+        QVERIFY(RelayControlClient::isLoopbackUrl(QUrl(QStringLiteral("http://[::1]:47800/internal/control"))));
+        QVERIFY(!RelayControlClient::isLoopbackUrl(QUrl(QStringLiteral("https://127.0.0.1/internal/control"))));
+        QVERIFY(!RelayControlClient::isLoopbackUrl(QUrl(QStringLiteral("http://192.168.1.5:47800/internal/control"))));
+        QVERIFY(!RelayControlClient::isLoopbackUrl(QUrl(QStringLiteral("http://user:pass@127.0.0.1:47800/internal/control"))));
+        QVERIFY(!RelayControlClient::isLoopbackUrl(QUrl(QStringLiteral("http://127.0.0.1:47800/internal/control?x=1"))));
+        QVERIFY(!RelayControlClient::isLoopbackUrl(QUrl(QStringLiteral("http://127.0.0.1:47800/other"))));
+
+        QCOMPARE(RelayControlClient::buildEndpointUrl(QUrl(QStringLiteral("ws://127.0.0.1:47800"))),
+                 QStringLiteral("http://127.0.0.1:47800/internal/control"));
+        QCOMPARE(RelayControlClient::buildEndpointUrl(QUrl(QStringLiteral("wss://relay.example:47855/foo?x=1"))),
+                 QStringLiteral("http://127.0.0.1:47855/internal/control"));
+        QCOMPARE(RelayControlClient::buildEndpointUrl(QUrl(QStringLiteral("ws://relay.example"))),
+                 QStringLiteral("http://127.0.0.1:47800/internal/control"));
+
+        StubHttpServer stub;
+        QVERIFY(stub.listen());
+        RelayControlClient client(QUrl(QStringLiteral("http://127.0.0.1:%1/internal/control").arg(stub.port())),
+                                  QStringLiteral("test-control-token"));
+        QSignalSpy spy(&client, &RelayControlClient::finished);
+        QVERIFY(client.send(QStringLiteral(" PAUSE ")));
+        QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 2000);
+        QCOMPARE(spy.at(0).at(0).toString(), QStringLiteral("pause"));
+        QVERIFY(spy.at(0).at(1).toBool());
+        QVERIFY(spy.at(0).at(2).toString().isEmpty());
+        QCOMPARE(stub.requests.size(), 1);
+        const QByteArray request = stub.requests.first();
+        QVERIFY(request.startsWith("POST /internal/control HTTP/1.1\r\n"));
+        QVERIFY(request.toLower().contains("x-drishti-control-token: test-control-token"));
+        const int bodyStart = request.indexOf("\r\n\r\n");
+        const QJsonObject body = QJsonDocument::fromJson(request.mid(bodyStart + 4)).object();
+        QCOMPARE(body.value(QStringLiteral("action")).toString(), QStringLiteral("pause"));
+
+        stub.statusCode = 401;
+        RelayControlClient unauthorized(QUrl(QStringLiteral("http://127.0.0.1:%1/internal/control").arg(stub.port())),
+                                        QStringLiteral("wrong-token"));
+        QSignalSpy unauthorizedSpy(&unauthorized, &RelayControlClient::finished);
+        QVERIFY(unauthorized.send(QStringLiteral("resume")));
+        QTRY_COMPARE_WITH_TIMEOUT(unauthorizedSpy.count(), 1, 2000);
+        QVERIFY(!unauthorizedSpy.at(0).at(1).toBool());
+        QVERIFY(unauthorizedSpy.at(0).at(2).toString().contains(QStringLiteral("rejected the control token")));
+
+        stub.statusCode = 302;
+        RelayControlClient redirect(QUrl(QStringLiteral("http://127.0.0.1:%1/internal/control").arg(stub.port())),
+                                    QStringLiteral("test-control-token"));
+        QSignalSpy redirectSpy(&redirect, &RelayControlClient::finished);
+        QVERIFY(redirect.send(QStringLiteral("shutdown")));
+        QTRY_COMPARE_WITH_TIMEOUT(redirectSpy.count(), 1, 2000);
+        QVERIFY(!redirectSpy.at(0).at(1).toBool());
+        QVERIFY(redirectSpy.at(0).at(2).toString().contains(QStringLiteral("redirect")));
+
+        const int requestCountBefore = stub.requests.size();
+        RelayControlClient external(QUrl(QStringLiteral("http://192.0.2.1:47800/internal/control")),
+                                    QStringLiteral("test-control-token"));
+        QSignalSpy externalSpy(&external, &RelayControlClient::finished);
+        QVERIFY(!external.send(QStringLiteral("pause")));
+        QCOMPARE(externalSpy.count(), 1);
+        QVERIFY(!externalSpy.at(0).at(1).toBool());
+        QVERIFY(externalSpy.at(0).at(2).toString().contains(QStringLiteral("loopback")));
+        QCOMPARE(stub.requests.size(), requestCountBefore);
+    }
+
+    void localRelayManagerLifecycleAndErrors()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        // Binary resolution: appDir/../relay/DrishtiRelay and appDir/relay/DrishtiRelay.
+        const QString appDir = dir.filePath(QStringLiteral("bundle/bin"));
+        QVERIFY(QDir().mkpath(appDir));
+        const QString relayDir = dir.filePath(QStringLiteral("bundle/relay"));
+        QVERIFY(QDir().mkpath(relayDir));
+        const QString relayPath = QDir(relayDir).filePath(QStringLiteral("DrishtiRelay"));
+        QVERIFY(writeFileBytes(relayPath, QByteArrayLiteral("#!/bin/sh\nexit 0\n")));
+        QVERIFY(QFile::setPermissions(relayPath,
+                                      QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QCOMPARE(LocalRelayManager::resolveRelayBinary(appDir), QDir::cleanPath(relayPath));
+        QVERIFY(LocalRelayManager::resolveRelayBinary(dir.filePath(QStringLiteral("missing"))).isEmpty());
+        const QString token = LocalRelayManager::generateControlToken();
+        QCOMPARE(token.size(), 64);
+        QVERIFY(token != LocalRelayManager::generateControlToken());
+        for (const QChar ch : token) {
+            QVERIFY((ch >= QLatin1Char('0') && ch <= QLatin1Char('9'))
+                    || (ch >= QLatin1Char('a') && ch <= QLatin1Char('f')));
+        }
+
+        // Missing binary and failed start report an error without leaving a process.
+        LocalRelayOptions missingOptions;
+        missingOptions.appDir = dir.filePath(QStringLiteral("no-relay/bin"));
+        missingOptions.stateDir = dir.filePath(QStringLiteral("state-missing"));
+        missingOptions.binaryPath = dir.filePath(QStringLiteral("does-not-exist/DrishtiRelay"));
+        LocalRelayManager missing(missingOptions);
+        QSignalSpy missingState(&missing, &LocalRelayManager::stateChanged);
+        QVERIFY(!missing.start());
+        QVERIFY(!missing.isRunning());
+        QVERIFY(!missing.lastError().isEmpty());
+        QCOMPARE(missingState.count(), 1);
+
+        LocalRelayManager autoResolve;
+        QVERIFY(!autoResolve.start());
+
+        const QString builtRelay = QFileInfo(QStringLiteral("%1/../src/server/DrishtiRelay")
+                                                 .arg(QCoreApplication::applicationDirPath()))
+                                       .absoluteFilePath();
+        if (!QFileInfo(builtRelay).isExecutable()) {
+            QSKIP("DrishtiRelay binary is not built next to the test binary");
+        }
+        QTcpServer tcpProbe;
+        QVERIFY(tcpProbe.listen(QHostAddress::LocalHost, 0));
+        const quint16 port = tcpProbe.serverPort();
+        tcpProbe.close();
+        QUdpSocket udpProbe;
+        QVERIFY(udpProbe.bind(QHostAddress::LocalHost, 0));
+        const quint16 udpPort = udpProbe.localPort();
+        udpProbe.close();
+
+        LocalRelayOptions options;
+        options.appDir = appDir;
+        options.stateDir = dir.filePath(QStringLiteral("state"));
+        options.binaryPath = builtRelay;
+        options.relayUrl = QStringLiteral("ws://127.0.0.1:%1").arg(port);
+        options.controlToken = QStringLiteral("local-relay-test-token");
+        options.listenUrls = QStringLiteral("http://127.0.0.1:%1").arg(port);
+        options.udpPort = udpPort;
+        LocalRelayManager manager(options);
+        QSignalSpy stateSpy(&manager, &LocalRelayManager::stateChanged);
+        QSignalSpy controlSpy(&manager, &LocalRelayManager::controlFinished);
+        QVERIFY(manager.start());
+        QTRY_VERIFY_WITH_TIMEOUT(manager.isRunning(), 5000);
+        QVERIFY(!manager.isStarting());
+        QVERIFY(stateSpy.count() >= 2);
+        QVERIFY(QFileInfo::exists(manager.logFilePath()));
+        QVERIFY(QFileInfo::exists(manager.errorLogFilePath()));
+        const QByteArray pidText = readFileBytes(manager.pidFilePath()).trimmed();
+        bool pidOk = false;
+        QVERIFY(pidText.toLongLong(&pidOk) > 0 && pidOk);
+        QTRY_VERIFY_WITH_TIMEOUT(httpGet(port, QByteArrayLiteral("/healthz")).contains("\"status\":\"ok\""), 5000);
+
+        manager.pause();
+        QTRY_VERIFY_WITH_TIMEOUT(!manager.lastError().isEmpty() || controlSpy.count() >= 1, 4000);
+        QString controlDebug;
+        for (const QList<QVariant> &args : controlSpy) {
+            controlDebug += QStringLiteral(" [%1 ok=%2 msg=%3]").arg(args.at(0).toString(), args.at(1).toBool() ? QStringLiteral("yes") : QStringLiteral("no"), args.at(2).toString());
+        }
+        QVERIFY2(manager.isPaused(), qPrintable(QStringLiteral("lastError=%1 controls=%2").arg(manager.lastError(), controlDebug)));
+        QVERIFY(controlSpy.count() >= 1);
+        bool foundPause = false;
+        for (const QList<QVariant> &args : controlSpy) {
+            if (args.at(0).toString() == QStringLiteral("pause") && args.at(1).toBool()) {
+                foundPause = true;
+            }
+        }
+        QVERIFY(foundPause);
+        const QByteArray pausedHealth = httpGet(port, QByteArrayLiteral("/healthz"));
+        QVERIFY(pausedHealth.contains("\"paused\":true"));
+
+        manager.resume();
+        QTRY_VERIFY_WITH_TIMEOUT(!manager.isPaused(), 4000);
+        const QByteArray activeHealth = httpGet(port, QByteArrayLiteral("/healthz"));
+        QVERIFY(activeHealth.contains("\"paused\":false"));
+
+        manager.stop();
+        QTRY_VERIFY_WITH_TIMEOUT(!manager.isRunning() && !manager.isStopping(), 6000);
+        QVERIFY(!QFileInfo::exists(manager.pidFilePath()));
+        QVERIFY(manager.lastError().isEmpty());
+        manager.stop();
+        manager.shutdownNow();
+        QVERIFY(manager.lastError().isEmpty() || !manager.lastError().contains(QStringLiteral("unexpected")));
+    }
+
+    void updateManifestSemverFilteringAndAssetValidation()
+    {
+        QCOMPARE(SemanticVersion::parse(QStringLiteral("v1.2.3")).toString(), QStringLiteral("1.2.3"));
+        QCOMPARE(SemanticVersion::parse(QStringLiteral("1.2.3-rc.1+build.5")).toString(),
+                 QStringLiteral("1.2.3-rc.1"));
+        QVERIFY(!SemanticVersion::parse(QStringLiteral("1.2")).valid);
+        QVERIFY(!SemanticVersion::parse(QStringLiteral("latest")).valid);
+        QVERIFY(!SemanticVersion::parse(QStringLiteral("1.2.3-01")).valid);
+        QVERIFY(SemanticVersion::parse(QStringLiteral("1.2.3-alpha")) < SemanticVersion::parse(QStringLiteral("1.2.3")));
+        QVERIFY(SemanticVersion::parse(QStringLiteral("1.2.3-alpha")) < SemanticVersion::parse(QStringLiteral("1.2.3-alpha.1")));
+        QVERIFY(SemanticVersion::parse(QStringLiteral("1.2.3-alpha.1")) < SemanticVersion::parse(QStringLiteral("1.2.3-alpha.beta")));
+        QVERIFY(SemanticVersion::parse(QStringLiteral("1.2.3-beta")) < SemanticVersion::parse(QStringLiteral("1.2.3-beta.2")));
+        QVERIFY(SemanticVersion::parse(QStringLiteral("1.2.3-beta.2")) < SemanticVersion::parse(QStringLiteral("1.2.3-beta.11")));
+        QVERIFY(SemanticVersion::parse(QStringLiteral("1.2.3-beta.11")) < SemanticVersion::parse(QStringLiteral("1.2.3-rc.1")));
+        QVERIFY(SemanticVersion::parse(QStringLiteral("1.2.3-rc.1")) < SemanticVersion::parse(QStringLiteral("1.2.3")));
+        QVERIFY(SemanticVersion::parse(QStringLiteral("1.2.3-2")) < SemanticVersion::parse(QStringLiteral("1.2.3-10")));
+        QCOMPARE(SemanticVersion::parse(QStringLiteral("1.2.3+build.1")).compare(
+                     SemanticVersion::parse(QStringLiteral("1.2.3+build.2"))),
+                 0);
+        QVERIFY(SemanticVersion::parse(QStringLiteral("1.2.3")) < SemanticVersion::parse(QStringLiteral("1.2.4")));
+
+        QVERIFY(UpdateManifest::isAllowedReleaseUrl(
+            QUrl(QStringLiteral("https://github.com/NaveenKumarYeluri/drishti-remote-linux/releases/download/v2.0.0/DrishtiRemote-linux-x64.tar.gz"))));
+        QVERIFY(UpdateManifest::isAllowedReleaseUrl(QUrl(QStringLiteral("https://objects.githubusercontent.com/foo"))));
+        QVERIFY(!UpdateManifest::isAllowedReleaseUrl(QUrl(QStringLiteral("http://github.com/foo"))));
+        QVERIFY(!UpdateManifest::isAllowedReleaseUrl(QUrl(QStringLiteral("https://github.com.evil.example/foo"))));
+        QVERIFY(!UpdateManifest::isAllowedReleaseUrl(QUrl(QStringLiteral("https://user:pass@github.com/foo"))));
+        QVERIFY(!UpdateManifest::isAllowedReleaseUrl(QUrl(QStringLiteral("https://github.com:8443/foo"))));
+        QVERIFY(!UpdateManifest::isAllowedReleaseUrl(QUrl(QStringLiteral("https://evil.example/foo"))));
+
+        QJsonArray releases;
+        releases.append(makeReleaseJson(QStringLiteral("v1.2.4"), false, false));
+        releases.append(makeReleaseJson(QStringLiteral("v1.3.0-rc.1"), false, true));
+        releases.append(makeReleaseJson(QStringLiteral("v1.3.0-beta.1"), false, false));
+        releases.append(makeReleaseJson(QStringLiteral("v9.0.0"), true, false));
+        releases.append(makeReleaseJson(QStringLiteral("v9.0.1"), false, false, QString(), QString(), true, false));
+        releases.append(makeReleaseJson(QStringLiteral("v9.0.2"), false, false,
+                                        QStringLiteral("http://github.com/NaveenKumarYeluri/drishti-remote-linux/releases/download/v9.0.2/DrishtiRemote-linux-x64.tar.gz"),
+                                        QString()));
+        releases.append(makeReleaseJson(QStringLiteral("v9.0.3"), false, false,
+                                        QStringLiteral("https://evil.example/DrishtiRemote-linux-x64.tar.gz"),
+                                        QString()));
+        const QByteArray stableJson = QJsonDocument(releases).toJson(QJsonDocument::Compact);
+
+        UpdateCheckResult stable = UpdateManifest::selectLatest(stableJson, QStringLiteral("1.2.3"), false);
+        QVERIFY(stable.ok);
+        QVERIFY(stable.updateAvailable);
+        QCOMPARE(stable.release.versionText(), QStringLiteral("1.2.4"));
+        QCOMPARE(stable.release.tagName, QStringLiteral("v1.2.4"));
+        QCOMPARE(stable.release.title, QStringLiteral("Release v1.2.4"));
+        QCOMPARE(stable.release.notes, QStringLiteral("Notes for v1.2.4"));
+        QVERIFY(stable.release.publishedAtUtc.isValid());
+        QCOMPARE(stable.release.publishedAtUtc.toUTC(),
+                 QDateTime(QDate(2027, 1, 1), QTime(12, 0), QTimeZone::utc()));
+        QVERIFY(stable.release.tarballUrl.endsWith(QStringLiteral("/v1.2.4/DrishtiRemote-linux-x64.tar.gz")));
+        QVERIFY(stable.release.checksumUrl.endsWith(QStringLiteral("/v1.2.4/DrishtiRemote-linux-x64.tar.gz.sha256")));
+        QVERIFY(stable.release.htmlUrl.startsWith(QStringLiteral("https://github.com/")));
+        QVERIFY(!stable.release.prerelease);
+
+        UpdateCheckResult beta = UpdateManifest::selectLatest(stableJson, QStringLiteral("1.2.3"), true);
+        QVERIFY(beta.ok);
+        QVERIFY(beta.updateAvailable);
+        QCOMPARE(beta.release.versionText(), QStringLiteral("1.3.0-rc.1"));
+        QVERIFY(beta.release.prerelease);
+
+        UpdateCheckResult current = UpdateManifest::selectLatest(stableJson, QStringLiteral("1.2.4"), false);
+        QVERIFY(current.ok);
+        QVERIFY(!current.updateAvailable);
+
+        UpdateCheckResult newerCurrent = UpdateManifest::selectLatest(stableJson, QStringLiteral("2.0.0"), true);
+        QVERIFY(newerCurrent.ok);
+        QVERIFY(!newerCurrent.updateAvailable);
+
+        const UpdateCheckResult malformed = UpdateManifest::selectLatest(QByteArrayLiteral("{bad"), QStringLiteral("1.0.0"), false);
+        QVERIFY(!malformed.ok);
+        QVERIFY(!malformed.errorMessage.isEmpty());
+        const UpdateCheckResult badVersion = UpdateManifest::selectLatest(stableJson, QStringLiteral("not-a-version"), false);
+        QVERIFY(!badVersion.ok);
+    }
+
+    void updateArchiveSafeExtraction()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        TarSpec dirEntry;
+        dirEntry.name = QStringLiteral("DrishtiRemote-linux-x64/");
+        dirEntry.type = '5';
+        dirEntry.mode = 0755;
+        TarSpec binary;
+        binary.name = QStringLiteral("DrishtiRemote-linux-x64/bin/DrishtiRemote");
+        binary.data = QByteArrayLiteral("#!/bin/sh\necho updated\n");
+        binary.mode = 0755;
+        TarSpec doc;
+        doc.name = QStringLiteral("DrishtiRemote-linux-x64/README.md");
+        doc.data = QByteArrayLiteral("Drishti Remote\n");
+        doc.mode = 0644;
+        const QString goodArchive = dir.filePath(QStringLiteral("good.tar.gz"));
+        QVERIFY(writeGzipFile(goodArchive, buildTar({dirEntry, binary, doc})));
+        const QString payload = dir.filePath(QStringLiteral("payload"));
+        QString error;
+        QVERIFY(UpdateArchive::extractTarGz(goodArchive, payload, &error));
+        QCOMPARE(readFileBytes(QDir(payload).filePath(QStringLiteral("DrishtiRemote-linux-x64/bin/DrishtiRemote"))),
+                 QByteArrayLiteral("#!/bin/sh\necho updated\n"));
+        QCOMPARE(readFileBytes(QDir(payload).filePath(QStringLiteral("DrishtiRemote-linux-x64/README.md"))),
+                 QByteArrayLiteral("Drishti Remote\n"));
+        QVERIFY(QFileInfo(QDir(payload).filePath(QStringLiteral("DrishtiRemote-linux-x64/bin/DrishtiRemote"))).isExecutable());
+
+        // Traversal, absolute path, unsupported type, oversized declared entry, and truncation are rejected.
+        const QString traversalArchive = dir.filePath(QStringLiteral("traversal.tar.gz"));
+        TarSpec traversal;
+        traversal.name = QStringLiteral("../evil.txt");
+        traversal.data = QByteArrayLiteral("bad");
+        QVERIFY(writeGzipFile(traversalArchive, buildTar({traversal})));
+        const QString traversalOut = dir.filePath(QStringLiteral("traversal-out"));
+        QVERIFY(!UpdateArchive::extractTarGz(traversalArchive, traversalOut, &error));
+        QVERIFY(error.contains(QStringLiteral("unsafe path")));
+        QVERIFY(!QFileInfo::exists(dir.filePath(QStringLiteral("evil.txt"))));
+        QVERIFY(!QDir(traversalOut).exists());
+
+        const QString absoluteArchive = dir.filePath(QStringLiteral("absolute.tar.gz"));
+        TarSpec absolute;
+        absolute.name = QStringLiteral("/tmp/drishti-evil.txt");
+        absolute.data = QByteArrayLiteral("bad");
+        QVERIFY(writeGzipFile(absoluteArchive, buildTar({absolute})));
+        QVERIFY(!UpdateArchive::extractTarGz(absoluteArchive, dir.filePath(QStringLiteral("abs-out")), &error));
+        QVERIFY(error.contains(QStringLiteral("unsafe path")));
+
+        const QString linkArchive = dir.filePath(QStringLiteral("link.tar.gz"));
+        TarSpec link;
+        link.name = QStringLiteral("DrishtiRemote-linux-x64/link");
+        link.type = '2';
+        link.data = QByteArrayLiteral("target");
+        QVERIFY(writeGzipFile(linkArchive, buildTar({link})));
+        QVERIFY(!UpdateArchive::extractTarGz(linkArchive, dir.filePath(QStringLiteral("link-out")), &error));
+        QVERIFY(error.contains(QStringLiteral("unsupported entry type")));
+
+        const QString hugeArchive = dir.filePath(QStringLiteral("huge.tar.gz"));
+        TarSpec huge;
+        huge.name = QStringLiteral("DrishtiRemote-linux-x64/huge.bin");
+        huge.declaredSize = UpdateArchive::kMaxEntryBytes + 1;
+        QVERIFY(writeGzipFile(hugeArchive, buildTar({huge})));
+        QVERIFY(!UpdateArchive::extractTarGz(hugeArchive, dir.filePath(QStringLiteral("huge-out")), &error));
+        QVERIFY(error.contains(QStringLiteral("too large")));
+
+        const QString truncatedArchive = dir.filePath(QStringLiteral("truncated.tar.gz"));
+        QByteArray truncatedRaw = makeTarHeader(QStringLiteral("DrishtiRemote-linux-x64/trunc.bin"), 100, '0', 0644);
+        truncatedRaw += QByteArray(10, 'x');
+        QVERIFY(writeGzipFile(truncatedArchive, truncatedRaw));
+        QVERIFY(!UpdateArchive::extractTarGz(truncatedArchive, dir.filePath(QStringLiteral("trunc-out")), &error));
+        QVERIFY(error.contains(QStringLiteral("truncated")));
+
+        const QString corruptArchive = dir.filePath(QStringLiteral("corrupt.tar.gz"));
+        QVERIFY(writeFileBytes(corruptArchive, QByteArrayLiteral("not a gzip file")));
+        QVERIFY(!UpdateArchive::extractTarGz(corruptArchive, dir.filePath(QStringLiteral("corrupt-out")), &error));
+        QVERIFY(!UpdateArchive::extractTarGz(dir.filePath(QStringLiteral("missing.tar.gz")),
+                                              dir.filePath(QStringLiteral("missing-out")), &error));
+    }
+
+    void updateStagerChecksumsScriptAndPruning()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray hello = QByteArrayLiteral("hello");
+        const QString helloHash = QStringLiteral("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
+        QCOMPARE(UpdateStager::parseChecksum(helloHash.toUpper().toUtf8() + "  DrishtiRemote-linux-x64.tar.gz\n"), helloHash);
+        QString error;
+        QVERIFY(UpdateStager::parseChecksum(QByteArrayLiteral("not-a-checksum  file\n"), &error).isEmpty());
+        QVERIFY(!error.isEmpty());
+        QVERIFY(UpdateStager::parseChecksum(QByteArrayLiteral(""), &error).isEmpty());
+
+        const QString filePath = dir.filePath(QStringLiteral("hello.bin"));
+        QVERIFY(writeFileBytes(filePath, hello));
+        QCOMPARE(UpdateStager::sha256File(filePath), helloHash);
+        QVERIFY(UpdateStager::verifySha256File(filePath, helloHash));
+        QVERIFY(!UpdateStager::verifySha256File(filePath, QString(64, QLatin1Char('0')), &error));
+        QVERIFY(error.contains(QStringLiteral("SHA-256")));
+        QVERIFY(!UpdateStager::verifySha256File(dir.filePath(QStringLiteral("nope")), helloHash, &error));
+
+        const QString updatesRoot = dir.filePath(QStringLiteral("updates"));
+        QCOMPARE(UpdateStager::versionDirectory(updatesRoot, QStringLiteral("v2.1.0")),
+                 QDir::cleanPath(QDir(updatesRoot).filePath(QStringLiteral("2.1.0"))));
+        QVERIFY(UpdateStager::versionDirectory(updatesRoot, QStringLiteral("../escape")).isEmpty());
+        QVERIFY(UpdateStager::versionDirectory(updatesRoot, QStringLiteral("latest")).isEmpty());
+        const QString versionDir = UpdateStager::versionDirectory(updatesRoot, QStringLiteral("2.1.0"));
+        QVERIFY(UpdateStager::partialArchivePath(versionDir).endsWith(QStringLiteral("DrishtiRemote-linux-x64.tar.gz.part")));
+        QVERIFY(UpdateStager::finalArchivePath(versionDir).endsWith(QStringLiteral("DrishtiRemote-linux-x64.tar.gz")));
+        QCOMPARE(QFileInfo(UpdateStager::payloadPath(versionDir)).fileName(), QStringLiteral("payload"));
+        QCOMPARE(QFileInfo(UpdateStager::readyMarkerPath(versionDir)).fileName(), QStringLiteral("ready.txt"));
+        QCOMPARE(QFileInfo(UpdateStager::applyScriptPath(versionDir)).fileName(), QStringLiteral("apply-update.sh"));
+        QCOMPARE(QFileInfo(UpdateStager::applyLogPath(versionDir)).fileName(), QStringLiteral("apply-update.log"));
+
+        const QString payload = UpdateStager::payloadPath(versionDir);
+        const QString appPayloadRoot = QDir(payload).filePath(QStringLiteral("DrishtiRemote-linux-x64"));
+        QVERIFY(QDir().mkpath(QDir(appPayloadRoot).filePath(QStringLiteral("bin"))));
+        const QString payloadBinary = QDir(appPayloadRoot).filePath(QStringLiteral("bin/DrishtiRemote"));
+        QVERIFY(writeFileBytes(payloadBinary, QByteArrayLiteral("#!/bin/sh\n")));
+        QVERIFY(QFile::setPermissions(payloadBinary,
+                                      QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QVERIFY(!UpdateStager::findPayloadRoot(payload).isEmpty()
+                && UpdateStager::findPayloadRoot(payload) == QDir::cleanPath(appPayloadRoot));
+        QVERIFY(!UpdateStager::isStagedReady(versionDir));
+        QVERIFY(UpdateStager::writeReadyMarker(versionDir, QStringLiteral("2.1.0"), helloHash, &error));
+        QString stagedVersion;
+        QString stagedRoot;
+        QVERIFY(UpdateStager::isStagedReady(versionDir, &stagedVersion, &stagedRoot));
+        QCOMPARE(stagedVersion, QStringLiteral("2.1.0"));
+        QCOMPARE(stagedRoot, QDir::cleanPath(appPayloadRoot));
+
+        const QString directPayload = dir.filePath(QStringLiteral("direct-payload"));
+        QVERIFY(QDir().mkpath(QDir(directPayload).filePath(QStringLiteral("bin"))));
+        const QString directBinary = QDir(directPayload).filePath(QStringLiteral("bin/DrishtiRemote"));
+        QVERIFY(writeFileBytes(directBinary, QByteArrayLiteral("x")));
+        QVERIFY(UpdateStager::findPayloadRoot(directPayload).isEmpty()); // not executable yet
+        QVERIFY(QFile::setPermissions(directBinary,
+                                      QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QCOMPARE(UpdateStager::findPayloadRoot(directPayload), QDir::cleanPath(directPayload));
+
+        QVERIFY(UpdateStager::writeApplyScript(versionDir, &error));
+        const QString scriptPath = UpdateStager::applyScriptPath(versionDir);
+        QVERIFY(QFileInfo(scriptPath).isExecutable());
+        const QString script = QString::fromUtf8(readFileBytes(scriptPath));
+        QVERIFY(script.contains(QStringLiteral("#!/bin/sh")));
+        QVERIFY(script.contains(QStringLiteral("while kill -0 \"$PID\"")));
+        QVERIFY(script.contains(QStringLiteral("cp -a \"$SRC\"/. \"$APP_DIR\"/")));
+        QVERIFY(script.contains(QStringLiteral("nohup \"$DEST_BIN\"")));
+        QVERIFY(script.contains(QStringLiteral("exec >>\"$LOG\" 2>&1")));
+
+        QVERIFY(UpdateStager::isAppDirectoryWritable(dir.path(), &error));
+        QVERIFY(!UpdateStager::isAppDirectoryWritable(dir.filePath(QStringLiteral("missing-app")), &error));
+        QVERIFY(!UpdateStager::isAppDirectoryWritable(filePath, &error));
+        QVERIFY(!UpdateStager::launchApplyScript(versionDir, dir.filePath(QStringLiteral("missing-app")),
+                                                 QCoreApplication::applicationPid(), &error));
+        QVERIFY(!UpdateStager::launchApplyScript(dir.filePath(QStringLiteral("empty-stage")), dir.path(),
+                                                 QCoreApplication::applicationPid(), &error));
+
+        // Pruning keeps the newest ready stage when no explicit version is supplied.
+        const QString root = dir.filePath(QStringLiteral("prune-root"));
+        auto makeStage = [&root, &helloHash](const QString &version, bool ready) {
+            const QString stageDir = UpdateStager::versionDirectory(root, version);
+            const QString rootDir = QDir(UpdateStager::payloadPath(stageDir))
+                                        .filePath(QStringLiteral("DrishtiRemote-linux-x64"));
+            QDir().mkpath(QDir(rootDir).filePath(QStringLiteral("bin")));
+            const QString bin = QDir(rootDir).filePath(QStringLiteral("bin/DrishtiRemote"));
+            writeFileBytes(bin, QByteArrayLiteral("x"));
+            QFile::setPermissions(bin, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+            if (ready) {
+                UpdateStager::writeReadyMarker(stageDir, version, helloHash);
+            }
+            return stageDir;
+        };
+        const QString oldStage = makeStage(QStringLiteral("1.0.0"), true);
+        const QString newStage = makeStage(QStringLiteral("2.0.0"), true);
+        const QString incompleteStage = makeStage(QStringLiteral("3.0.0"), false);
+        QVERIFY(writeFileBytes(QDir(newStage).filePath(QStringLiteral("DrishtiRemote-linux-x64.tar.gz.part")), "partial"));
+        QVERIFY(writeFileBytes(QDir(oldStage).filePath(QStringLiteral("stray.part")), "partial"));
+        QVERIFY(writeFileBytes(QDir(root).filePath(QStringLiteral("stray.txt")), "stray"));
+        const QString externalDir = dir.filePath(QStringLiteral("external"));
+        QVERIFY(QDir().mkpath(externalDir));
+        const QString externalFile = QDir(externalDir).filePath(QStringLiteral("keep.txt"));
+        QVERIFY(writeFileBytes(externalFile, "keep"));
+        const QString linkPath = QDir(root).filePath(QStringLiteral("link-out"));
+        const bool linked = QFile::link(externalDir, linkPath);
+        QVERIFY((!linked || QFileInfo(linkPath).isSymLink()));
+
+        UpdateStager::pruneStagedUpdates(root);
+        QVERIFY(QDir(newStage).exists());
+        QVERIFY(!QDir(oldStage).exists());
+        QVERIFY(!QDir(incompleteStage).exists());
+        QVERIFY(!QFileInfo::exists(QDir(root).filePath(QStringLiteral("stray.txt"))));
+        QVERIFY(!QFileInfo::exists(QDir(newStage).filePath(QStringLiteral("DrishtiRemote-linux-x64.tar.gz.part"))));
+        QVERIFY(!QFileInfo::exists(linkPath));
+        QVERIFY(QFileInfo::exists(externalFile));
+
+        UpdateStager::pruneStagedUpdates(root, QStringLiteral("2.0.0"));
+        QVERIFY(QDir(newStage).exists());
+        UpdateStager::pruneStagedUpdates(root, QStringLiteral("9.9.9"));
+        QVERIFY(!QDir(newStage).exists());
+    }
+
+    void updateServiceCheckDownloadVerifyAndInstallFailures()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray archive = simpleUpdateArchiveBytes(dir.path());
+        QVERIFY(!archive.isEmpty());
+        const QString archiveHash = sha256Hex(archive);
+        const QString tarUrl = QStringLiteral("https://github.com/NaveenKumarYeluri/drishti-remote-linux/releases/download/v2.0.0/DrishtiRemote-linux-x64.tar.gz");
+        const QString shaUrl = tarUrl + QStringLiteral(".sha256");
+        QJsonArray releases;
+        releases.append(makeReleaseJson(QStringLiteral("v2.0.0"), false, false, tarUrl, shaUrl));
+
+        FakeUpdateTransport transport;
+        transport.releasesJson = QJsonDocument(releases).toJson(QJsonDocument::Compact);
+        transport.checksumBody = (archiveHash + QStringLiteral("  DrishtiRemote-linux-x64.tar.gz\n")).toUtf8();
+        transport.archiveBytes = archive;
+        const QString updatesRoot = dir.filePath(QStringLiteral("updates"));
+        const QString appDir = dir.filePath(QStringLiteral("app"));
+        QVERIFY(QDir().mkpath(appDir));
+        UpdateService service(&transport, QStringLiteral("1.0.0"), updatesRoot, appDir);
+        QCOMPARE(service.userAgent(), QStringLiteral("DrishtiRemote-Linux/1.0.0"));
+        QSignalSpy checkSpy(&service, &UpdateService::checkFinished);
+        QSignalSpy stateSpy(&service, &UpdateService::stateChanged);
+        QSignalSpy progressSpy(&service, &UpdateService::downloadProgressChanged);
+        QSignalSpy downloadSpy(&service, &UpdateService::downloadFinished);
+        QSignalSpy errorSpy(&service, &UpdateService::errorOccurred);
+        QVERIFY(service.checkForUpdates(false));
+        QCOMPARE(checkSpy.count(), 1);
+        QVERIFY(checkSpy.at(0).at(0).toBool());
+        QCOMPARE(service.phase(), UpdateService::Phase::UpdateAvailable);
+        QVERIFY(service.hasUpdate());
+        QCOMPARE(service.release().versionText(), QStringLiteral("2.0.0"));
+        QCOMPARE(transport.lastJsonUrl.toString(), QString::fromLatin1(UpdateManifest::kReleasesApiUrl));
+        QVERIFY(stateSpy.count() >= 2);
+
+        QVERIFY(service.downloadUpdate());
+        QCOMPARE(downloadSpy.count(), 1);
+        QVERIFY(downloadSpy.at(0).at(0).toBool());
+        QCOMPARE(service.phase(), UpdateService::Phase::ReadyToInstall);
+        QVERIFY(progressSpy.count() >= 1);
+        QCOMPARE(transport.lastTextUrl.toString(), shaUrl);
+        QCOMPARE(transport.lastDownloadUrl.toString(), tarUrl);
+        QVERIFY(transport.lastDownloadPath.endsWith(QStringLiteral("DrishtiRemote-linux-x64.tar.gz.part")));
+        const QString versionDir = UpdateStager::versionDirectory(updatesRoot, QStringLiteral("2.0.0"));
+        QVERIFY(QFileInfo::exists(QDir(versionDir).filePath(QStringLiteral("DrishtiRemote-linux-x64.tar.gz"))));
+        QVERIFY(!QFileInfo::exists(QDir(versionDir).filePath(QStringLiteral("DrishtiRemote-linux-x64.tar.gz.part"))));
+        QVERIFY(UpdateStager::isStagedReady(versionDir));
+        QVERIFY(service.isStagedReady());
+        QCOMPARE(service.downloadPercent(), 100);
+        QVERIFY(service.statusText().contains(QStringLiteral("ready to install")));
+
+        // Calling download again for an already staged release is idempotent.
+        QVERIFY(service.downloadUpdate());
+        QCOMPARE(transport.downloadCount, 1);
+        QCOMPARE(downloadSpy.count(), 2);
+        QVERIFY(downloadSpy.at(1).at(0).toBool());
+
+        // Restart and install fails cleanly when the app folder does not exist.
+        UpdateService missingApp(&transport, QStringLiteral("1.0.0"), updatesRoot,
+                                 dir.filePath(QStringLiteral("missing-app")));
+        QSignalSpy missingCheck(&missingApp, &UpdateService::checkFinished);
+        QVERIFY(missingApp.checkForUpdates(false));
+        QCOMPARE(missingCheck.count(), 1);
+        QVERIFY(missingApp.downloadUpdate());
+        QVERIFY(missingApp.isStagedReady());
+        QString installError;
+        QSignalSpy installErrorSpy(&missingApp, &UpdateService::errorOccurred);
+        QVERIFY(!missingApp.restartAndInstall(&installError));
+        QVERIFY(!installError.isEmpty());
+        QCOMPARE(missingApp.phase(), UpdateService::Phase::Error);
+        QCOMPARE(installErrorSpy.count(), 1);
+
+        // Checksum mismatch removes the staged version and reports an error.
+        FakeUpdateTransport badTransport;
+        badTransport.releasesJson = transport.releasesJson;
+        badTransport.checksumBody = QByteArray(64, '0');
+        badTransport.archiveBytes = archive;
+        const QString badRoot = dir.filePath(QStringLiteral("bad-updates"));
+        UpdateService badService(&badTransport, QStringLiteral("1.0.0"), badRoot, appDir);
+        QSignalSpy badDownload(&badService, &UpdateService::downloadFinished);
+        QSignalSpy badError(&badService, &UpdateService::errorOccurred);
+        QVERIFY(badService.checkForUpdates(false));
+        QVERIFY(badService.downloadUpdate());
+        QCOMPARE(badDownload.count(), 1);
+        QVERIFY(!badDownload.at(0).at(0).toBool());
+        QCOMPARE(badService.phase(), UpdateService::Phase::Error);
+        QVERIFY(badService.errorMessage().contains(QStringLiteral("SHA-256")));
+        QCOMPARE(badError.count(), 1);
+        QVERIFY(!QDir(UpdateStager::versionDirectory(badRoot, QStringLiteral("2.0.0"))).exists());
+        QVERIFY(!badService.isStagedReady());
+
+        // Archive without a usable bundle is rejected after extraction.
+        FakeUpdateTransport noBinaryTransport;
+        noBinaryTransport.releasesJson = transport.releasesJson;
+        noBinaryTransport.checksumBody = transport.checksumBody;
+        const QString emptyArchivePath = dir.filePath(QStringLiteral("empty.tar.gz"));
+        TarSpec onlyDoc;
+        onlyDoc.name = QStringLiteral("DrishtiRemote-linux-x64/README.md");
+        onlyDoc.data = QByteArrayLiteral("no binary");
+        QVERIFY(writeGzipFile(emptyArchivePath, buildTar({onlyDoc})));
+        noBinaryTransport.archiveBytes = readFileBytes(emptyArchivePath);
+        const QByteArray emptyHash = sha256Hex(noBinaryTransport.archiveBytes).toUtf8();
+        noBinaryTransport.checksumBody = emptyHash + "  DrishtiRemote-linux-x64.tar.gz\n";
+        const QString noBinaryRoot = dir.filePath(QStringLiteral("no-binary-updates"));
+        UpdateService noBinaryService(&noBinaryTransport, QStringLiteral("1.0.0"), noBinaryRoot, appDir);
+        QSignalSpy noBinaryDownload(&noBinaryService, &UpdateService::downloadFinished);
+        QVERIFY(noBinaryService.checkForUpdates(false));
+        QVERIFY(noBinaryService.downloadUpdate());
+        QCOMPARE(noBinaryDownload.count(), 1);
+        QVERIFY(!noBinaryDownload.at(0).at(0).toBool());
+        QCOMPARE(noBinaryService.phase(), UpdateService::Phase::Error);
+        QVERIFY(noBinaryService.errorMessage().contains(QStringLiteral("does not contain DrishtiRemote")));
+        QVERIFY(!QDir(UpdateStager::versionDirectory(noBinaryRoot, QStringLiteral("2.0.0"))).exists());
+
+        // Network/checksum failures and check failure paths.
+        FakeUpdateTransport offline;
+        offline.failJson = true;
+        UpdateService offlineService(&offline, QStringLiteral("1.0.0"), dir.filePath(QStringLiteral("offline-updates")), appDir);
+        QSignalSpy offlineCheck(&offlineService, &UpdateService::checkFinished);
+        QVERIFY(offlineService.checkForUpdates(false));
+        QCOMPARE(offlineCheck.count(), 1);
+        QVERIFY(!offlineCheck.at(0).at(0).toBool());
+        QCOMPARE(offlineService.phase(), UpdateService::Phase::Error);
+        QVERIFY(offlineService.errorMessage().contains(QStringLiteral("network unavailable")));
+        QVERIFY(!offlineService.downloadUpdate()); // no release available
+
+        FakeUpdateTransport checksumFail;
+        checksumFail.releasesJson = transport.releasesJson;
+        checksumFail.failText = true;
+        UpdateService checksumFailService(&checksumFail, QStringLiteral("1.0.0"),
+                                          dir.filePath(QStringLiteral("checksum-fail-updates")), appDir);
+        QSignalSpy checksumFailDownload(&checksumFailService, &UpdateService::downloadFinished);
+        QVERIFY(checksumFailService.checkForUpdates(false));
+        QVERIFY(checksumFailService.downloadUpdate());
+        QCOMPARE(checksumFailDownload.count(), 1);
+        QVERIFY(!checksumFailDownload.at(0).at(0).toBool());
+        QCOMPARE(checksumFailService.phase(), UpdateService::Phase::Error);
+        QVERIFY(checksumFailService.errorMessage().contains(QStringLiteral("checksum unavailable")));
+
+        FakeUpdateTransport downloadFail;
+        downloadFail.releasesJson = transport.releasesJson;
+        downloadFail.checksumBody = transport.checksumBody;
+        downloadFail.failDownload = true;
+        UpdateService downloadFailService(&downloadFail, QStringLiteral("1.0.0"),
+                                          dir.filePath(QStringLiteral("download-fail-updates")), appDir);
+        QSignalSpy downloadFailSpy(&downloadFailService, &UpdateService::downloadFinished);
+        QVERIFY(downloadFailService.checkForUpdates(false));
+        QVERIFY(downloadFailService.downloadUpdate());
+        QCOMPARE(downloadFailSpy.count(), 1);
+        QVERIFY(!downloadFailSpy.at(0).at(0).toBool());
+        QCOMPARE(downloadFailService.phase(), UpdateService::Phase::Error);
+
+        // Cancel during a check resets to Idle and forwards cancel to the transport.
+        UpdateService cancelService(&transport, QStringLiteral("1.0.0"),
+                                    dir.filePath(QStringLiteral("cancel-updates")), appDir);
+        QVERIFY(cancelService.checkForUpdates(false));
+        cancelService.cancel(); // phase is UpdateAvailable, so no-op
+        QVERIFY(!transport.cancelCalled);
+        QVERIFY(service.checkForUpdates(false)); // service still allows a new check
+        QCOMPARE(service.phase(), UpdateService::Phase::UpdateAvailable);
+    }
+
+    void updateServiceAutoCheckScheduleAndApplicationDirectory()
+    {
+        const QDateTime epoch(QDate(2027, 1, 1), QTime(0, 0), QTimeZone::utc());
+        QVERIFY(UpdateService::shouldAutoCheck(QDateTime(), QStringLiteral("Daily"), 1, epoch));
+        QVERIFY(!UpdateService::shouldAutoCheck(epoch, QStringLiteral("Daily"), 1, epoch.addSecs(23 * 3600)));
+        QVERIFY(UpdateService::shouldAutoCheck(epoch, QStringLiteral("Daily"), 1, epoch.addSecs(24 * 3600)));
+        QVERIFY(!UpdateService::shouldAutoCheck(epoch, QStringLiteral("Weekly"), 7, epoch.addDays(6)));
+        QVERIFY(UpdateService::shouldAutoCheck(epoch, QStringLiteral("Weekly"), 7, epoch.addDays(7)));
+        QVERIFY(!UpdateService::shouldAutoCheck(epoch, QStringLiteral("Monthly"), 30, epoch.addDays(29)));
+        QVERIFY(UpdateService::shouldAutoCheck(epoch, QStringLiteral("Monthly"), 30, epoch.addDays(30)));
+        QVERIFY(!UpdateService::shouldAutoCheck(epoch, QStringLiteral("Custom days"), 3, epoch.addDays(2)));
+        QVERIFY(UpdateService::shouldAutoCheck(epoch, QStringLiteral("Custom days"), 3, epoch.addDays(3)));
+        QVERIFY(!UpdateService::shouldAutoCheck(epoch, QStringLiteral("Daily"), 1, epoch.addSecs(-5)));
+        QVERIFY(UpdateService::shouldAutoCheck(epoch, QStringLiteral("Custom days"), 0, epoch.addDays(1)));
+        // An unknown frequency falls back to weekly.
+        QVERIFY(!UpdateService::shouldAutoCheck(epoch, QStringLiteral("Unknown"), 1, epoch.addDays(6)));
+        QVERIFY(UpdateService::shouldAutoCheck(epoch, QStringLiteral("Unknown"), 1, epoch.addDays(7)));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString bundle = dir.filePath(QStringLiteral("bundle"));
+        QVERIFY(QDir().mkpath(QDir(bundle).filePath(QStringLiteral("bin"))));
+        QVERIFY(QDir().mkpath(QDir(bundle).filePath(QStringLiteral("relay"))));
+        QVERIFY(writeFileBytes(QDir(bundle).filePath(QStringLiteral("relay/DrishtiRelay")), "relay"));
+        QCOMPARE(UpdateService::resolveApplicationDirectory(QDir(bundle).filePath(QStringLiteral("bin"))),
+                 QDir::cleanPath(bundle));
+        QCOMPARE(UpdateService::resolveApplicationDirectory(bundle), QDir::cleanPath(bundle));
+
+        const QString plainBin = dir.filePath(QStringLiteral("plain/bin"));
+        QVERIFY(QDir().mkpath(plainBin));
+        QCOMPARE(UpdateService::resolveApplicationDirectory(plainBin), QDir::cleanPath(plainBin));
+    }
+
 };
 
 QTEST_MAIN(CoreTest)

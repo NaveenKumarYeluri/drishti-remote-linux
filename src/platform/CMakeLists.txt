@@ -1,6 +1,7 @@
 add_library(drishti_platform STATIC
     linux_paths.h linux_paths.cpp
     linux_session.h linux_session.cpp
+    linux_platform.h linux_platform.cpp
     xdg_autostart.h xdg_autostart.cpp
     linux_clipboard.h linux_clipboard.cpp
     x11_screen_capture.h x11_screen_capture.cpp

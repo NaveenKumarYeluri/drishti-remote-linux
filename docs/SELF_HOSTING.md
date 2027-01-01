@@ -20,7 +20,7 @@ scripts/relay.sh foreground   # Ctrl+C stops it
 
 Use `scripts/relay.sh background`, `scripts/relay.sh status`, and `scripts/relay.sh stop` for a background instance. Logs and the PID file live in `~/.local/state/drishti-remote/`. Set `DRISHTI_URLS` to change the bind address or port.
 
-The Linux controller does not start the relay for you. Save the relay URL under **Settings** and choose **Device ID through relay** in **Connect**. The host must register with the same relay. Other machines need the relay machine's reachable address; `127.0.0.1` is local to each machine.
+The Linux app can also launch the relay itself from **Settings → Local relay server**: it resolves the bundled `relay/DrishtiRelay` (or the dev build), injects a random per-process `DRISHTI_CONTROL_TOKEN`, writes `relay.log`, `relay.err.log`, and `relay.pid` under `~/.local/state/drishti-remote/`, and controls it through the loopback-only `/internal/control` endpoint (Start, Pause, Resume, Stop; it stops the relay when the app exits). For a standalone relay, save its URL under **Settings** and choose **Device ID through relay** in **Connect**. The host must register with the same relay. Other machines need the relay machine's reachable address; `127.0.0.1` is local to each machine.
 
 ## Option A: Docker Compose (recommended for servers)
 

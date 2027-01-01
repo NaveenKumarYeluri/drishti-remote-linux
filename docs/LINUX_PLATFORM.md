@@ -11,31 +11,22 @@ At startup `LinuxSession` reads `XDG_SESSION_TYPE`, `WAYLAND_DISPLAY`, and `DISP
 | Session | Detection | Preferred backends |
 |---|---|---|
 | X11 | `XDG_SESSION_TYPE=x11` or only `DISPLAY` set | X11 capture, XTest input, Qt clipboard |
-| Wayland | `XDG_SESSION_TYPE=wayland` or `WAYLAND_DISPLAY` set | Portal capture + uinput input; X11 fallbacks where they still work (XWayland) |
+| Wayland | `XDG_SESSION_TYPE=wayland` or `WAYLAND_DISPLAY` set | Controller only in this build; portal capture + uinput input are planned (not implemented). Hosting is unavailable; XTest-over-XWayland is a future partial fallback |
 | Headless | neither display nor compositor | capture/input unavailable; the app stays usable for settings/history and gives a clear error |
 
 `LinuxPlatform::diagnostics()` returns a human-readable summary of the chosen backends and the reason for any unavailable capability. It is logged at startup and shown in About → Environment.
 
-Every capability degrades independently: a host with no audio server, no portal, or no uinput access still hosts video sessions and logs why the other features are off.
+On X11 the host degrades independently: no audio server still allows video-only sessions, and missing XTest still allows view-only hosting. On Wayland, hosting is disabled with a clear diagnostic in this build.
 
 ## Screen capture (X11)
 
 `X11ScreenCapture` enumerates connected outputs with XRandR and falls back to root geometry. It checks capture dimensions against the current root before `XGetImage`, and skips the frame if a display change invalidated the rectangle. The optional XFixes cursor is composited before resizing and JPEG encoding. The host skips unchanged frames. Capture and JPEG encoding run on a capture worker thread; Xlib calls are serialized with a mutex after one-time `XInitThreads()`.
 
-## Screen capture (Wayland, best-effort)
+## Screen capture (Wayland, planned — not implemented)
 
-`PortalScreenCapture` performs the standard ScreenCast handshake with `org.freedesktop.portal.Desktop` over QtDBus:
+Wayland portal capture is **not implemented in this build**. `PortalScreenCapture` (`xdg-desktop-portal` ScreenCast + PipeWire) is a planned backend; until then `LinuxPlatform::diagnostics()` reports screen capture and hosting as unavailable on Wayland sessions.
 
-1. `CreateSession` with a unique handle token and a restore token from the previous run when available (the portal may ask the user to confirm once).
-2. `SelectSources` with `types = MONITOR` (v1+) and `cursor_mode = EMBEDDED` where supported.
-3. `Start` and read the returned `streams` list `(node_id, properties)`.
-4. `OpenPipeWireRemote` and receive a PipeWire file descriptor.
-
-The stream is consumed in-process with `libpipewire-0.3` (`pw_init`, `pw_context_connect_fd`, `pw_stream_new`, `pw_stream_connect` to the portal node, `SPA_FORMAT_VIDEO` parameters, `add_buffer`/`process` callbacks). Frames are copied out of the mapped buffer, converted to `QImage::Format_RGBA8888`, then run through the same resize/JPEG/hash pipeline as the X11 backend. The portal's cursor metadata is used when available; otherwise the compositor's rendered cursor is whatever the share includes.
-
-If any step fails (no portal, unsupported version, user cancels, PipeWire error) the capture object reports `lastError` and the app offers X11 capture when `DISPLAY` is available (XWayland windows only) or shows "Screen sharing is unavailable on this desktop." The app never retries a cancelled prompt in a loop.
-
-Wayland capture requires the desktop's portal implementation and PipeWire; on KDE Plasma, GNOME, and wlroots compositors with `xdg-desktop-portal-*` installed it is expected to work. It is labelled **best-effort**: behavior across compositor versions is validated over time.
+The planned design is the standard ScreenCast handshake with `org.freedesktop.portal.Desktop` over QtDBus (`CreateSession`, `SelectSources` with monitor/cursor options, `Start`, `OpenPipeWireRemote`), consuming the portal node in-process with `libpipewire-0.3` and converting frames into the same resize/JPEG pipeline as X11. The portal prompt would be the OS-level permission guard, and a cancelled/unavailable prompt would surface "Screen sharing is unavailable on this desktop." without retrying in a loop.
 
 ## Input injection
 
@@ -48,13 +39,9 @@ Wayland capture requires the desktop's portal implementation and PipeWire; on KD
 - Text: for each Unicode code point, try the keysym (ASCII/Latin-1 direct, otherwise `0x01000000 | codepoint`). If a keycode exists, press/release it (with Shift when the keysym is not in the first level). If not, remap a scratch keycode (`XChangeKeyboardMapping`, one unused keycode) to the keysym, press/release, and restore the mapping. This is the same technique `xdotool` uses and works for any Unicode character.
 - All X11 calls are serialized on the input worker; `XSync` flushes after each control message batch.
 
-### Wayland (`UinputInputSink`, best-effort)
+### Wayland (`UinputInputSink`, planned — not implemented)
 
-- Opens `/dev/uinput` (non-blocking). Requires write access: add the user to the `input` group and install `deploy/udev/99-drishti-uinput.rules`, or grant access explicitly. The app never runs as root.
-- Creates one virtual keyboard (`EV_KEY` with the full key set, `EV_SYN`) and one virtual absolute pointer (`EV_ABS` `ABS_X/ABS_Y` 0..65535, `EV_KEY` buttons, `EV_SYN`). Devices are created lazily on first use and destroyed on exit.
-- Maps Windows VK → Linux evdev `KEY_*`/`BTN_*` codes (`VirtualKeyMap::toEvdev`), including modifiers, navigation, function keys, numpad, and media keys where defined. Text is typed by mapping each character through a US layout table plus Shift/AltGr synthesis; characters without a mapping fall back to a synthesized Unicode keysym path when the compositor supports it, otherwise they are skipped with a debug log.
-- Pointer coordinates use the full virtual desktop (combined monitor layout) because a single uinput pointer is global; `DisplayInfo` offsets are applied before writing.
-- If `/dev/uinput` is unavailable, `tryStart()` fails with a readable reason and the app falls back to XTest when `DISPLAY` exists (documented: only X11/XWayland apps receive input).
+Wayland input injection through `/dev/uinput` is **not implemented in this build**. The planned design opens `/dev/uinput` without root (requiring `input` group access via `deploy/udev/99-drishti-uinput.rules`), creates a virtual keyboard and absolute pointer, maps Windows VK codes to evdev `KEY_*`/`BTN_*` codes, and maps normalized coordinates over the combined monitor layout. Missing or unwritable `/dev/uinput` would fail with a readable diagnostic; X11 hosting continues to use XTest.
 
 ### Key mapping tests
 
@@ -105,7 +92,20 @@ Limitations: some desktops only expose clipboard contents while an application i
 | Recordings | `~/Videos/DrishtiRemote/Recordings` (XDG videos dir when available) |
 | Autostart entry | `~/.config/autostart/drishti-remote.desktop` |
 
-`XdgAutostart` writes a desktop entry with `Type=Application`, `Name=Drishti Remote`, `Exec=<absolute path to DrishtiRemote>`, `X-GNOME-Autostart-enabled=true`, and removes it when the "Start at login" setting is turned off. Failure (read-only home, missing folder) is reported in Settings and never crashes the app.
+`XdgAutostart` writes a desktop entry with `Type=Application`, `Name=Drishti Remote`, `Exec=<absolute path to DrishtiRemote>` (double-quoted/escaped per the desktop-entry Exec rules when needed; literal `%` doubled; control characters rejected), `X-GNOME-Autostart-enabled=true`, and removes it when the "Start at login" setting is turned off. Writes use `QSaveFile`; failure (read-only home, missing folder, invalid path) is reported in Settings and never crashes the app. The saved `startWithWindows` setting is only updated when the desktop entry change succeeds.
+
+## Local relay control
+
+**Settings → Local relay server** manages an app-local `DrishtiRelay` process through `LocalRelayManager` and `RelayControlClient`:
+
+- Binary resolution checks `../relay/DrishtiRelay` (release bundle layout `bin/` + `relay/`), `relay/DrishtiRelay`, `../server/DrishtiRelay` (dev build), then `DrishtiRelay` next to the app.
+- Starting requires a regular executable file and a writable state folder (`$XDG_STATE_HOME/drishti-remote`, default `~/.local/state/drishti-remote`). The relay's stdout/stderr are appended to `relay.log` / `relay.err.log`, and its PID is written to `relay.pid` and removed on a matching clean exit.
+- Each manager generates a random 64-hex control token at startup and passes it to the child only through `DRISHTI_CONTROL_TOKEN`; the token is never logged. Pause/Resume/Stop send `POST /internal/control` to an HTTP loopback URL (`127.0.0.1`/`localhost`/`::1` on the configured port, default `47800`). Non-loopback URLs, query/fragment URLs, redirects, bad tokens, and non-200 responses are rejected.
+- Stop requests `shutdown` over the control endpoint and falls back to `terminate` then `kill` if the child does not exit; `MainWindow` calls `shutdownNow()` on app exit.
+
+## Application logs and diagnostics
+
+`AppLog`/`RotatingLogWriter` write sanitized, single-line UTC logs under `$XDG_STATE_HOME/drishti-remote/logs` (default `~/.local/state/drishti-remote/logs`), rotating at 512 KiB with at most 5 files. `LinuxPlatform::diagnostics()` is logged at startup and shown in About → Environment. Settings → **Diagnostics & logs** opens the folder and exports a combined report. Operational metadata only: never passwords, one-time codes, SRP values, clipboard/chat/screen contents, or file bytes.
 
 ## Session recordings
 
@@ -119,20 +119,20 @@ Viewer session recording is implemented in the Qt app (`src/app/services/session
 
 ## Packaging integration
 
-- The release tarball ships `DrishtiRemote`, `lib/` (bundled Qt/OpenSSL and other non-system libraries), `share/` (desktop entry + icons), `relay/DrishtiRelay`, `install-desktop-entry.sh`, `uninstall-desktop-entry.sh`.
-- `scripts/package.sh` is run by CI: it builds a Release binary, collects non-system libraries with `ldd`, rewrites RUNPATHs to `$ORIGIN/../lib`, and assembles the tarball. The AppImage is built from the same staging tree with `linuxdeploy`-style tooling.
+- Current GitHub release assets are built by `scripts/package.sh` in CI: `DrishtiRemote-linux-x64.tar.gz` contains `bin/DrishtiRemote`, `relay/DrishtiRelay`, `share/applications/drishti-remote.desktop`, `README.md`, `NOTICE.md`, and `LICENSE`; `DrishtiRelay-linux-x64.tar.gz` contains `DrishtiRelay` (plus docs). Each has a `.sha256` file.
+- These archives depend on system Qt/OpenSSL/X11/PulseAudio libraries. Bundled libraries, `.desktop`/icon installation scripts, tag version stamping, and the AppImage are still planned; the in-app updater consumes the existing app tarball and its checksum.
 - The dev build is dynamically linked against the distro Qt; do not copy distro Qt libraries into the source tree.
 
 ## Troubleshooting
 
 | Symptom | Cause / fix |
 |---|---|
-| "Screen sharing is unavailable on this desktop." (Wayland) | Install/enable `xdg-desktop-portal` plus your desktop's backend (`xdg-desktop-portal-kde`/`-gnome`/`-wlr`), keep PipeWire running, and retry. The portal prompt must be approved. |
-| Black or partial capture on Wayland | XWayland root capture only sees X11 windows; use the portal backend (default when `WAYLAND_DISPLAY` is set) or run an X11 session. |
-| Remote input does nothing on Wayland | `/dev/uinput` is not writable. Add your user to the `input` group and install the udev rule, then re-login. XTest fallback only reaches X11 apps. |
+| Hosting unavailable on Wayland | Wayland portal capture and uinput input are not implemented yet. Log in to an X11 session to host; Wayland is supported for controlling another PC. About → Environment logs the reason. |
+| Black or partial capture from XWayland | Only an X11 session hosts in this build; X11/XWayland capture is limited to what the X server exposes. Use an X11 session for full multi-monitor capture. |
 | Audio button never appears | The host did not enable **Share system audio**, or no audio server/monitor is available. Check `pactl info` and `pactl list short sources` for the default sink's `.monitor` source. |
 | "Audio playback is unavailable on this PC." | The controller has no PulseAudio/PipeWire playback server. Check `pactl info`; the rest of the session continues normally. |
 | Clipboard images fail | The desktop clipboard does not expose images while unfocused; focus the host app once, or copy text instead. |
-| "Start at login" is refused | The home directory or `~/.config/autostart` is not writable. Create it manually or disable the setting. |
+| "Start at login" is refused | The home directory or `~/.config/autostart` is not writable, or the app path is invalid. Create the folder with write access or disable the setting. |
+| Local relay will not start | The relay binary is missing/not executable, the state folder is unwritable, or port `47800` is already in use. Check the error text and `~/.local/state/drishti-remote/relay.err.log`. |
 | High CPU on 4K multi-monitor | Lower FPS/scale or capture a single monitor in the viewer's display selector; each frame still performs a full synchronous XGetImage on the capture worker. |
-| Qt platform plugin errors on startup | The bundled AppImage/tarball must point `QT_QPA_PLATFORM_PLUGIN_PATH` at its own `plugins/` directory (handled by the launch scripts); dev builds use the system Qt. |
+| Qt platform plugin errors on startup | Current tarballs rely on system Qt; install the distro Qt runtime libraries. Dev builds use the system Qt as well. |

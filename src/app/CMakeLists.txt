@@ -16,16 +16,34 @@ add_executable(DrishtiRemote
     host_chat_dialog.cpp
     recording_window.h
     recording_window.cpp
+    services/app_log.h
+    services/app_log.cpp
     services/audio_playback_controller.h
     services/audio_playback_controller.cpp
+    services/local_relay_manager.h
+    services/local_relay_manager.cpp
+    services/log_writer.h
+    services/log_writer.cpp
     services/recording_controller.h
     services/recording_controller.cpp
     services/recording_player.h
     services/recording_player.cpp
     services/recordings_library.h
     services/recordings_library.cpp
+    services/relay_control_client.h
+    services/relay_control_client.cpp
     services/session_recording.h
     services/session_recording.cpp
+    services/update_archive.h
+    services/update_archive.cpp
+    services/update_manifest.h
+    services/update_manifest.cpp
+    services/update_service.h
+    services/update_service.cpp
+    services/update_stager.h
+    services/update_stager.cpp
+    services/update_transport.h
+    services/update_transport.cpp
     services/virtual_keys.h
     services/virtual_keys.cpp
     styles/chip.h
@@ -52,6 +70,7 @@ target_link_libraries(DrishtiRemote PRIVATE
     Qt6::DBus
     Qt6::Svg
     Qt6::Concurrent
+    ZLIB::ZLIB
 )
 
 target_include_directories(DrishtiRemote PRIVATE

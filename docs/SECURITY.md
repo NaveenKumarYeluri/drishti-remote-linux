@@ -65,7 +65,9 @@ The handshake is identical for direct and relayed sessions. Pre-handshake text f
 
 ## Operational recommendations
 
-- Keep your distribution and Drishti Remote updated. Automatic update checks are off by default; enable **Settings → Updates → Check for updates automatically** or use **Check now**. Updates are verified against the release SHA-256 before installation, but the app and checksums are not code-signed yet.
+- Keep your distribution and Drishti Remote updated. Automatic update checks are off by default; enable **Settings → Updates → Check for updates automatically** or use **Check now**. Updates are fetched only over HTTPS from allow-listed GitHub hosts, verified against the release SHA-256 before staging, and installed only after **Restart and install**, but the app and checksums are not code-signed yet.
+- Application logs are operational metadata only and never include passwords, one-time codes, SRP material, clipboard or chat contents, screen contents, or file bytes. **Export logs** writes a local text report; review it before sharing.
+- Local relay controls use a random token generated per app launch and sent only to an HTTP loopback `/internal/control` URL; non-loopback control URLs, redirects, and bad tokens are rejected. The relay endpoint is disabled when `DRISHTI_CONTROL_TOKEN` is not set.
 - Use the relay only over `wss://` outside your LAN.
 - Require approval for attended sessions and review the controller name, route, and whether the prompt asks for view-only or keyboard and mouse control before allowing.
 - Clipboard sync transfers plain text, PNG images (≤ 12 MiB), and copied file lists (≤ 8 files, 16 MiB each, 32 MiB total) in both directions when not view-only. Avoid copying sensitive clipboard content while a session is active; use view-only when you do not want any clipboard sync.

@@ -14,9 +14,9 @@ Thanks for helping improve Drishti Remote! The project is an early preview; smal
 
 - **C++20 compiler** (GCC 12+ or Clang 15+), **CMake 3.24+**, **Ninja or Make**.
 - **Qt 6.5+**: Core, Gui, Widgets, Network, WebSockets, DBus, Svg, Test. `qt6-multimedia` is optional (audio uses libpulse directly).
-- **OpenSSL 3** development headers; X11/Xtst/Xfixes/Xrandr, PipeWire, libpulse and dbus-1 development headers for the platform layer.
+- **OpenSSL 3** and **zlib** development headers (zlib is used by the in-app updater's archive extraction); X11/Xtst/Xfixes/Xrandr, PipeWire, libpulse and dbus-1 development headers for the platform layer.
 - Arch Linux: `sudo pacman -S --needed base-devel cmake qt6-base qt6-svg qt6-websockets qt6-test openssl`
-- Debian/Ubuntu: `sudo apt install build-essential cmake qt6-base-dev qt6-svg-dev libqt6websockets6-dev libssl-dev libpulse-dev libpipewire-0.3-dev libx11-dev libxtst-dev libxfixes-dev libxrandr-dev libdbus-1-dev`
+- Debian/Ubuntu: `sudo apt install build-essential cmake qt6-base-dev qt6-svg-dev libqt6websockets6-dev libssl-dev zlib1g-dev libpulse-dev libpipewire-0.3-dev libx11-dev libxtst-dev libxfixes-dev libxrandr-dev libdbus-1-dev`
 - Optional for hardware-gated integration tests: an X11/XWayland display, PipeWire/PulseAudio, `/dev/uinput` access.
 - No Node, Rust, .NET or Visual Studio workload is required.
 

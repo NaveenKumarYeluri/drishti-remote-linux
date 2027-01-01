@@ -6,12 +6,17 @@
 #include "core/services/host_service.h"
 #include "core/storage/address_book.h"
 #include "core/storage/session_history.h"
+#include "app/services/app_log.h"
+#include "app/services/local_relay_manager.h"
 #include "app/services/recordings_library.h"
+#include "app/services/update_service.h"
 #include "host_chat_dialog.h"
 #include "platform/linux_audio.h"
 #include "platform/linux_clipboard.h"
 #include "platform/linux_paths.h"
+#include "platform/linux_platform.h"
 #include "platform/linux_session.h"
+#include "platform/xdg_autostart.h"
 #include "platform/x11_input_sink.h"
 #include "platform/x11_screen_capture.h"
 #include "recording_window.h"
@@ -29,6 +34,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QGridLayout>
 #include <QLocale>
@@ -144,11 +150,42 @@ MainWindow::MainWindow(QWidget *parent)
 {
     Theme::apply(*qApp, m_settings.theme);
     m_clipboard = new LinuxClipboard(this);
+    m_localRelay = new LocalRelayManager(this);
+    m_updater = new UpdateService(this);
+    connect(m_localRelay, &LocalRelayManager::stateChanged, this, &MainWindow::refreshLocalRelayUi);
+    connect(m_localRelay, &LocalRelayManager::controlFinished, this,
+            [this](const QString &action, bool ok, const QString &message) {
+                if (!ok) {
+                    setRelayStatus(message, true);
+                    refreshLocalRelayUi();
+                    return;
+                }
+                const QString verb = action == QLatin1String("pause") ? tr("paused")
+                    : action == QLatin1String("resume")                 ? tr("resumed")
+                    : action == QLatin1String("shutdown")               ? tr("stopping")
+                                                                        : action;
+                statusBar()->showMessage(tr("Local relay %1.").arg(verb), 3000);
+                refreshLocalRelayUi();
+            });
+    connect(m_updater, &UpdateService::stateChanged, this, &MainWindow::refreshUpdateUi);
+    connect(m_updater, &UpdateService::downloadProgressChanged, this,
+            [this](qint64, qint64) { refreshUpdateUi(); });
+    connect(m_updater, &UpdateService::checkFinished, this, &MainWindow::onUpdateCheckFinished);
+    connect(m_updater, &UpdateService::downloadFinished, this,
+            [this](bool ok) {
+                if (ok) {
+                    statusBar()->showMessage(tr("Update staged and ready to install."), 4000);
+                }
+                refreshUpdateUi();
+            });
     setWindowTitle(QStringLiteral("Drishti Remote"));
     setWindowIcon(Icons::appIcon());
     resize(1200, 760);
     setMinimumSize(860, 500);
     setupUi();
+    refreshLocalRelayUi();
+    refreshUpdateUi();
+    QTimer::singleShot(1200, this, &MainWindow::maybeAutoCheckUpdates);
 }
 
 MainWindow::~MainWindow()
@@ -159,6 +196,9 @@ MainWindow::~MainWindow()
     if (m_controller) {
         m_controller->disconnect(this);
         m_controller->disconnectFromHost();
+    }
+    if (m_localRelay) {
+        m_localRelay->shutdownNow();
     }
 }
 
@@ -922,6 +962,26 @@ QWidget *MainWindow::createSettingsPage()
     themeRow->addWidget(field(deviceCard, tr("THEME"), m_theme), 0);
     themeRow->addStretch(1);
     deviceLayout->addLayout(themeRow);
+
+    auto *startupRow = new QWidget(deviceCard);
+    auto *startupLayout = new QHBoxLayout(startupRow);
+    startupLayout->setContentsMargins(0, 6, 0, 0);
+    startupLayout->setSpacing(16);
+    auto *startupText = new QVBoxLayout;
+    startupText->setSpacing(2);
+    startupText->addWidget(label(tr("Start at login"), "h3", startupRow));
+    auto *startupCaption = caption(
+        tr("Open Drishti Remote automatically when you sign in to this desktop (XDG autostart)."),
+        startupRow);
+    startupCaption->setWordWrap(true);
+    startupText->addWidget(startupCaption);
+    startupLayout->addLayout(startupText, 1);
+    m_startAtLogin = new QCheckBox(startupRow);
+    m_startAtLogin->setChecked(XdgAutostart::isEnabled());
+    m_startAtLogin->setAccessibleName(tr("Start at login"));
+    m_startAtLogin->setToolTip(tr("Launch Drishti Remote automatically when you sign in"));
+    startupLayout->addWidget(m_startAtLogin, 0, Qt::AlignVCenter);
+    deviceLayout->addWidget(startupRow);
     addRow(layout, deviceCard);
 
     auto *networkCard = card(page);
@@ -954,6 +1014,194 @@ QWidget *MainWindow::createSettingsPage()
     audioLayout->addWidget(m_shareAudio, 0, Qt::AlignVCenter);
     networkLayout->addWidget(audioRow);
     addRow(layout, networkCard);
+
+    auto *updateCard = card(page);
+    auto *updateLayout = cardLayout(updateCard, 20, 12);
+    updateLayout->addWidget(h2(tr("Updates"), updateCard));
+    updateLayout->addWidget(caption(
+        tr("Check GitHub Releases for new Linux builds. The tarball and SHA-256 checksum are verified before staging; installation only starts after you choose Restart and install."),
+        updateCard));
+
+    m_autoCheckUpdates = new QCheckBox(tr("Check for updates automatically"), updateCard);
+    m_autoCheckUpdates->setChecked(m_settings.autoCheckUpdates);
+    updateLayout->addWidget(m_autoCheckUpdates);
+    auto *frequencyRow = new QHBoxLayout;
+    frequencyRow->setSpacing(10);
+    frequencyRow->addWidget(caption(tr("Frequency"), updateCard), 0, Qt::AlignVCenter);
+    m_updateFrequency = new QComboBox(updateCard);
+    m_updateFrequency->addItem(tr("Daily"), QString::fromLatin1(AppSettings::kUpdateFrequencyDaily));
+    m_updateFrequency->addItem(tr("Weekly"), QString::fromLatin1(AppSettings::kUpdateFrequencyWeekly));
+    m_updateFrequency->addItem(tr("Monthly"), QString::fromLatin1(AppSettings::kUpdateFrequencyMonthly));
+    m_updateFrequency->addItem(tr("Custom days"), QString::fromLatin1(AppSettings::kUpdateFrequencyCustomDays));
+    m_updateFrequency->setCurrentIndex(qMax(0, m_updateFrequency->findData(m_settings.updateFrequency)));
+    frequencyRow->addWidget(m_updateFrequency);
+    m_updateCustomDays = new QSpinBox(updateCard);
+    m_updateCustomDays->setRange(1, 365);
+    m_updateCustomDays->setValue(m_settings.updateCustomDays);
+    m_updateCustomDays->setSuffix(tr(" days"));
+    frequencyRow->addWidget(m_updateCustomDays);
+    frequencyRow->addStretch(1);
+    updateLayout->addLayout(frequencyRow);
+    const auto syncFrequencyControls = [this]() {
+        const bool custom =
+            m_updateFrequency->currentData().toString() == QLatin1String(AppSettings::kUpdateFrequencyCustomDays);
+        m_updateCustomDays->setVisible(custom);
+        m_updateCustomDays->setEnabled(custom);
+    };
+    connect(m_updateFrequency, &QComboBox::currentIndexChanged, this, syncFrequencyControls);
+    syncFrequencyControls();
+
+    m_updatePrereleases = new QCheckBox(tr("Include pre-release versions (beta channel)"), updateCard);
+    m_updatePrereleases->setChecked(m_settings.updateIncludePrereleases);
+    updateLayout->addWidget(m_updatePrereleases);
+    m_autoDownloadUpdates = new QCheckBox(tr("Download updates automatically after finding one"), updateCard);
+    m_autoDownloadUpdates->setChecked(m_settings.autoDownloadUpdates);
+    updateLayout->addWidget(m_autoDownloadUpdates);
+
+    m_updateReleaseInfo = caption(QString(), updateCard);
+    m_updateReleaseInfo->setWordWrap(true);
+    m_updateReleaseInfo->hide();
+    updateLayout->addWidget(m_updateReleaseInfo);
+
+    auto *updateActions = new QHBoxLayout;
+    updateActions->setSpacing(8);
+    m_checkUpdatesBtn = button(tr("Check now"), "secondary", updateCard);
+    m_downloadUpdateBtn = button(tr("Download update"), "primary", updateCard);
+    m_installUpdateBtn = button(tr("Restart and install"), "primary", updateCard);
+    m_skipUpdateBtn = button(tr("Skip this version"), "ghost", updateCard);
+    connect(m_checkUpdatesBtn, &QPushButton::clicked, this, [this]() {
+        if (m_updater) {
+            m_updater->checkForUpdates(m_updatePrereleases && m_updatePrereleases->isChecked());
+        }
+    });
+    connect(m_downloadUpdateBtn, &QPushButton::clicked, this, [this]() {
+        if (m_updater) {
+            m_updater->downloadUpdate();
+        }
+    });
+    connect(m_installUpdateBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_updater) {
+            return;
+        }
+        QString error;
+        if (!m_updater->restartAndInstall(&error)) {
+            statusBar()->showMessage(error.isEmpty() ? tr("Could not start the update.") : error, 4000);
+            return;
+        }
+        statusBar()->showMessage(tr("Restarting to install the update..."), 3000);
+        QTimer::singleShot(150, qApp, &QCoreApplication::quit);
+    });
+    connect(m_skipUpdateBtn, &QPushButton::clicked, this, [this]() {
+        if (!m_updater || !m_updater->hasUpdate()) {
+            return;
+        }
+        m_settings.skippedUpdateVersion = m_updater->release().versionText();
+        if (!m_store.save(m_settings)) {
+            statusBar()->showMessage(tr("The skipped version could not be saved."), 4000);
+        }
+        refreshUpdateUi();
+    });
+    updateActions->addWidget(m_checkUpdatesBtn);
+    updateActions->addWidget(m_downloadUpdateBtn);
+    updateActions->addWidget(m_installUpdateBtn);
+    updateActions->addWidget(m_skipUpdateBtn);
+    updateActions->addStretch(1);
+    updateLayout->addLayout(updateActions);
+
+    m_updateProgress = new QProgressBar(updateCard);
+    m_updateProgress->setRange(0, 100);
+    m_updateProgress->setValue(0);
+    m_updateProgress->hide();
+    updateLayout->addWidget(m_updateProgress);
+    m_updateStatus = label(QString(), "statusText", updateCard);
+    m_updateStatus->setTextFormat(Qt::PlainText);
+    m_updateStatus->setWordWrap(true);
+    m_updateStatus->hide();
+    updateLayout->addWidget(m_updateStatus);
+    addRow(layout, updateCard);
+
+    auto *relayCard = card(page);
+    auto *relayLayout = cardLayout(relayCard, 20, 12);
+    relayLayout->addWidget(h2(tr("Local relay server"), relayCard));
+    relayLayout->addWidget(caption(
+        tr("Run the Drishti relay on this PC (ws://127.0.0.1:47800) for local sessions and self-hosted testing. The app starts it with a random loopback-only control token and stops it when it exits."),
+        relayCard));
+    const QString relayBinary = m_localRelay ? m_localRelay->binaryPath() : QString();
+    auto *relayBinaryLabel = caption(
+        relayBinary.isEmpty()
+            ? tr("Relay binary: not found. Build DrishtiRelay or use the release bundle.")
+            : tr("Relay binary: %1").arg(QDir::toNativeSeparators(relayBinary)),
+        relayCard);
+    relayBinaryLabel->setWordWrap(true);
+    relayBinaryLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    relayLayout->addWidget(relayBinaryLabel);
+    m_localRelayStatus = label(QString(), "statusText", relayCard);
+    m_localRelayStatus->setTextFormat(Qt::PlainText);
+    m_localRelayStatus->setWordWrap(true);
+    relayLayout->addWidget(m_localRelayStatus);
+    auto *relayActions = new QHBoxLayout;
+    relayActions->setSpacing(8);
+    m_localRelayStartBtn = button(tr("Start relay"), "primary", relayCard);
+    m_localRelayPauseBtn = button(tr("Pause"), "secondary", relayCard);
+    m_localRelayResumeBtn = button(tr("Resume"), "secondary", relayCard);
+    m_localRelayStopBtn = button(tr("Stop"), "dangerOutline", relayCard);
+    auto *relayLogsBtn = button(tr("Open relay logs"), "secondary", relayCard);
+    connect(m_localRelayStartBtn, &QPushButton::clicked, this, [this]() {
+        if (m_localRelay) {
+            m_localRelay->start();
+        }
+    });
+    connect(m_localRelayPauseBtn, &QPushButton::clicked, this, [this]() {
+        if (m_localRelay) {
+            m_localRelay->pause();
+        }
+    });
+    connect(m_localRelayResumeBtn, &QPushButton::clicked, this, [this]() {
+        if (m_localRelay) {
+            m_localRelay->resume();
+        }
+    });
+    connect(m_localRelayStopBtn, &QPushButton::clicked, this, [this]() {
+        if (m_localRelay) {
+            m_localRelay->stop();
+        }
+    });
+    connect(relayLogsBtn, &QPushButton::clicked, this, &MainWindow::openRelayLogsFolder);
+    relayActions->addWidget(m_localRelayStartBtn);
+    relayActions->addWidget(m_localRelayPauseBtn);
+    relayActions->addWidget(m_localRelayResumeBtn);
+    relayActions->addWidget(m_localRelayStopBtn);
+    relayActions->addWidget(relayLogsBtn);
+    relayActions->addStretch(1);
+    relayLayout->addLayout(relayActions);
+    addRow(layout, relayCard);
+
+    auto *diagnosticsCard = card(page);
+    auto *diagnosticsLayout = cardLayout(diagnosticsCard, 20, 10);
+    diagnosticsLayout->addWidget(h2(tr("Diagnostics & logs"), diagnosticsCard));
+    diagnosticsLayout->addWidget(caption(
+        tr("Operational logs are sanitized and rotated. They never contain passwords, one-time codes, SRP values, clipboard contents, chat messages, screen contents, or file bytes."),
+        diagnosticsCard));
+    diagnosticsLayout->addWidget(fieldLabel(tr("LOG FOLDER"), diagnosticsCard));
+    auto *logPath = label(QDir::toNativeSeparators(LinuxPaths::logsDir()), "mono", diagnosticsCard);
+    logPath->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    logPath->setWordWrap(true);
+    diagnosticsLayout->addWidget(logPath);
+    auto *diagnosticsActions = new QHBoxLayout;
+    diagnosticsActions->setSpacing(8);
+    auto *exportLogsBtn = button(tr("Export logs"), "secondary", diagnosticsCard);
+    auto *openLogsBtn = button(tr("Open logs folder"), "secondary", diagnosticsCard);
+    connect(exportLogsBtn, &QPushButton::clicked, this, &MainWindow::exportLogs);
+    connect(openLogsBtn, &QPushButton::clicked, this, &MainWindow::openLogsFolder);
+    diagnosticsActions->addWidget(exportLogsBtn);
+    diagnosticsActions->addWidget(openLogsBtn);
+    diagnosticsActions->addStretch(1);
+    diagnosticsLayout->addLayout(diagnosticsActions);
+    m_diagnosticsStatus = label(QString(), "statusText", diagnosticsCard);
+    m_diagnosticsStatus->setWordWrap(true);
+    m_diagnosticsStatus->hide();
+    diagnosticsLayout->addWidget(m_diagnosticsStatus);
+    addRow(layout, diagnosticsCard);
 
     m_settingsStatus = label(QString(), "statusText", page);
     auto *saveRow = new QHBoxLayout;
@@ -1027,6 +1275,18 @@ QWidget *MainWindow::createAboutPage()
         securityLayout->addLayout(row);
     }
     addRow(layout, securityCard);
+
+    auto *environmentCard = card(page);
+    auto *environmentLayout = cardLayout(environmentCard, 20, 10);
+    environmentLayout->addWidget(h2(tr("Environment"), environmentCard));
+    environmentLayout->addWidget(caption(
+        tr("Platform and capability diagnostics captured at startup. The same summary is written to the application log."),
+        environmentCard));
+    m_environmentLabel = label(LinuxPlatform::diagnostics(), "mono", environmentCard);
+    m_environmentLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_environmentLabel->setWordWrap(true);
+    environmentLayout->addWidget(m_environmentLabel);
+    addRow(layout, environmentCard);
 
     auto *licenseCard = card(page);
     auto *licenseLayout = cardLayout(licenseCard, 20, 10);
@@ -1627,6 +1887,34 @@ void MainWindow::refreshSettingsPage()
     if (m_shareAudio) {
         m_shareAudio->setChecked(m_settings.shareAudio);
     }
+    if (m_startAtLogin) {
+        const QSignalBlocker blocker(m_startAtLogin);
+        m_startAtLogin->setChecked(XdgAutostart::isEnabled());
+    }
+    if (m_autoCheckUpdates) {
+        m_autoCheckUpdates->setChecked(m_settings.autoCheckUpdates);
+    }
+    if (m_updateFrequency) {
+        const QSignalBlocker blocker(m_updateFrequency);
+        m_updateFrequency->setCurrentIndex(
+            qMax(0, m_updateFrequency->findData(m_settings.updateFrequency)));
+        if (m_updateCustomDays) {
+            const bool custom = m_updateFrequency->currentData().toString()
+                == QLatin1String(AppSettings::kUpdateFrequencyCustomDays);
+            m_updateCustomDays->setVisible(custom);
+            m_updateCustomDays->setEnabled(custom);
+        }
+    }
+    if (m_updateCustomDays) {
+        const QSignalBlocker blocker(m_updateCustomDays);
+        m_updateCustomDays->setValue(m_settings.updateCustomDays);
+    }
+    if (m_updatePrereleases) {
+        m_updatePrereleases->setChecked(m_settings.updateIncludePrereleases);
+    }
+    if (m_autoDownloadUpdates) {
+        m_autoDownloadUpdates->setChecked(m_settings.autoDownloadUpdates);
+    }
     if (m_recordingListLimit) {
         const QSignalBlocker blocker(m_recordingListLimit);
         m_recordingListLimit->setValue(m_settings.recordingListLimit);
@@ -1635,15 +1923,30 @@ void MainWindow::refreshSettingsPage()
     updateRelayHint();
 }
 
+void MainWindow::setSettingsStatus(const QString &text, bool error)
+{
+    if (!m_settingsStatus) {
+        return;
+    }
+    m_settingsStatus->setObjectName(error ? QStringLiteral("statusError") : QStringLiteral("statusSuccess"));
+    m_settingsStatus->setText(text);
+    m_settingsStatus->style()->unpolish(m_settingsStatus);
+    m_settingsStatus->style()->polish(m_settingsStatus);
+}
+
 void MainWindow::saveSettings()
 {
     QUrl relay;
     if (!EndpointParser::tryNormalizeRelayUrl(m_relayUrl->text(), relay) || !relay.userInfo().isEmpty()) {
-        m_settingsStatus->setObjectName(QStringLiteral("statusError"));
-        m_settingsStatus->setText(tr("Enter a valid relay server URL."));
-        m_settingsStatus->style()->unpolish(m_settingsStatus);
-        m_settingsStatus->style()->polish(m_settingsStatus);
+        setSettingsStatus(tr("Enter a valid relay server URL."), true);
         return;
+    }
+    bool autostartFailed = false;
+    const bool startAtLogin = m_startAtLogin && m_startAtLogin->isChecked();
+    if (startAtLogin != XdgAutostart::isEnabled()) {
+        if (!XdgAutostart::setEnabled(startAtLogin, QCoreApplication::applicationFilePath())) {
+            autostartFailed = true;
+        }
     }
     AppSettings updated = m_settings;
     updated.displayName = m_displayName->text().trimmed();
@@ -1651,14 +1954,29 @@ void MainWindow::saveSettings()
     updated.relayUrl = relay.toString();
     updated.theme = m_theme->currentData().toString();
     updated.shareAudio = m_shareAudio && m_shareAudio->isChecked();
+    if (!autostartFailed) {
+        updated.startWithWindows = startAtLogin;
+    }
+    if (m_autoCheckUpdates) {
+        updated.autoCheckUpdates = m_autoCheckUpdates->isChecked();
+    }
+    if (m_updateFrequency) {
+        updated.updateFrequency = m_updateFrequency->currentData().toString();
+    }
+    if (m_updateCustomDays) {
+        updated.updateCustomDays = m_updateCustomDays->value();
+    }
+    if (m_updatePrereleases) {
+        updated.updateIncludePrereleases = m_updatePrereleases->isChecked();
+    }
+    if (m_autoDownloadUpdates) {
+        updated.autoDownloadUpdates = m_autoDownloadUpdates->isChecked();
+    }
     if (m_recordingListLimit) {
         updated.recordingListLimit = m_recordingListLimit->value();
     }
     if (!m_store.save(updated)) {
-        m_settingsStatus->setObjectName(QStringLiteral("statusError"));
-        m_settingsStatus->setText(tr("Settings were not saved. Check that your settings directory is writable."));
-        m_settingsStatus->style()->unpolish(m_settingsStatus);
-        m_settingsStatus->style()->polish(m_settingsStatus);
+        setSettingsStatus(tr("Settings were not saved. Check that your settings directory is writable."), true);
         return;
     }
     m_settings = updated;
@@ -1668,10 +1986,254 @@ void MainWindow::saveSettings()
     if (m_host && m_host->isRunning()) {
         setHosting(true);
     }
-    m_settingsStatus->setObjectName(QStringLiteral("statusSuccess"));
-    m_settingsStatus->setText(tr("Settings saved."));
-    m_settingsStatus->style()->unpolish(m_settingsStatus);
-    m_settingsStatus->style()->polish(m_settingsStatus);
+    if (autostartFailed) {
+        setSettingsStatus(
+            tr("Settings saved, but the login autostart entry could not be updated. Check that your autostart folder is writable."),
+            true);
+    } else {
+        setSettingsStatus(tr("Settings saved."), false);
+    }
+}
+
+void MainWindow::setDiagnosticsStatus(const QString &text, bool error)
+{
+    if (!m_diagnosticsStatus) {
+        return;
+    }
+    m_diagnosticsStatus->setObjectName(error ? QStringLiteral("statusError") : QStringLiteral("statusSuccess"));
+    m_diagnosticsStatus->setText(text);
+    m_diagnosticsStatus->setVisible(!text.isEmpty());
+    m_diagnosticsStatus->style()->unpolish(m_diagnosticsStatus);
+    m_diagnosticsStatus->style()->polish(m_diagnosticsStatus);
+}
+
+void MainWindow::exportLogs()
+{
+    const QString defaultName = QStringLiteral("drishti-remote-logs-%1.txt")
+                                    .arg(QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-HHmmss")));
+    const QString destination = QFileDialog::getSaveFileName(
+        this, tr("Export logs"), QDir(LinuxPaths::downloadsDir()).filePath(defaultName),
+        tr("Log export (*.txt);;All files (*)"));
+    if (destination.isEmpty()) {
+        return;
+    }
+    QString error;
+    if (!AppLog::exportReport(destination, &error)) {
+        setDiagnosticsStatus(error.isEmpty() ? tr("Could not export the logs.") : error, true);
+        return;
+    }
+    AppLog::info(QStringLiteral("app"), QStringLiteral("Diagnostic log export written"));
+    setDiagnosticsStatus(tr("Logs exported to %1.").arg(QDir::toNativeSeparators(destination)), false);
+}
+
+void MainWindow::openLogsFolder()
+{
+    const QString logsDir = LinuxPaths::logsDir();
+    if (!QDir().mkpath(logsDir)) {
+        setDiagnosticsStatus(tr("Could not open the logs folder."), true);
+        return;
+    }
+    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(logsDir))) {
+        setDiagnosticsStatus(tr("Could not open the logs folder."), true);
+        return;
+    }
+}
+
+void MainWindow::setRelayStatus(const QString &text, bool error)
+{
+    if (!m_localRelayStatus) {
+        return;
+    }
+    m_localRelayStatus->setObjectName(error ? QStringLiteral("statusError") : QStringLiteral("statusText"));
+    m_localRelayStatus->setText(text);
+    m_localRelayStatus->style()->unpolish(m_localRelayStatus);
+    m_localRelayStatus->style()->polish(m_localRelayStatus);
+}
+
+void MainWindow::refreshLocalRelayUi()
+{
+    if (!m_localRelay || !m_localRelayStatus) {
+        return;
+    }
+    const bool running = m_localRelay->isRunning();
+    const bool starting = m_localRelay->isStarting();
+    const bool stopping = m_localRelay->isStopping();
+    const bool paused = m_localRelay->isPaused();
+    const bool hasBinary = !m_localRelay->binaryPath().isEmpty();
+
+    if (starting) {
+        setRelayStatus(tr("Starting local relay..."), false);
+    } else if (stopping) {
+        setRelayStatus(tr("Stopping local relay..."), false);
+    } else if (running) {
+        setRelayStatus(paused ? tr("Running (paused) at %1").arg(m_localRelay->relayUrl())
+                              : tr("Running at %1").arg(m_localRelay->relayUrl()),
+                       false);
+    } else if (!m_localRelay->lastError().isEmpty()) {
+        setRelayStatus(m_localRelay->lastError(), true);
+    } else if (!hasBinary) {
+        setRelayStatus(tr("Stopped. Relay binary not found."), true);
+    } else {
+        setRelayStatus(tr("Stopped."), false);
+    }
+
+    if (m_localRelayStartBtn) {
+        m_localRelayStartBtn->setEnabled(!running && !starting && !stopping && hasBinary);
+    }
+    if (m_localRelayStopBtn) {
+        m_localRelayStopBtn->setEnabled((running || starting) && !stopping);
+    }
+    if (m_localRelayPauseBtn) {
+        m_localRelayPauseBtn->setEnabled(running && !paused && !stopping);
+    }
+    if (m_localRelayResumeBtn) {
+        m_localRelayResumeBtn->setEnabled(running && paused && !stopping);
+    }
+}
+
+void MainWindow::openRelayLogsFolder()
+{
+    if (!m_localRelay) {
+        return;
+    }
+    const QString stateDir = QFileInfo(m_localRelay->logFilePath()).absolutePath();
+    if (!QDir().mkpath(stateDir)) {
+        setRelayStatus(tr("Could not open the relay logs folder."), true);
+        return;
+    }
+    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(stateDir))) {
+        setRelayStatus(tr("Could not open the relay logs folder."), true);
+    }
+}
+
+void MainWindow::refreshUpdateUi()
+{
+    if (!m_updater || !m_updateStatus) {
+        return;
+    }
+    const UpdateService::Phase phase = m_updater->phase();
+    const bool hasRelease = m_updater->hasUpdate();
+    const bool busy = m_updater->isDownloadingOrInstalling();
+    const bool staged = hasRelease && m_updater->isStagedReady();
+    const bool skipped = hasRelease && m_updater->release().versionText() == m_settings.skippedUpdateVersion;
+
+    const QString status = m_updater->statusText();
+    if (!status.isEmpty()) {
+        m_updateStatus->setObjectName(phase == UpdateService::Phase::Error ? QStringLiteral("statusError")
+                                                                           : QStringLiteral("statusText"));
+        m_updateStatus->setText(status);
+        m_updateStatus->style()->unpolish(m_updateStatus);
+        m_updateStatus->style()->polish(m_updateStatus);
+        m_updateStatus->setVisible(true);
+    } else {
+        m_updateStatus->setVisible(false);
+    }
+
+    if (m_updateReleaseInfo) {
+        if (hasRelease) {
+            const UpdateRelease &release = m_updater->release();
+            QString info = tr("Version %1 is available").arg(release.versionText());
+            if (release.prerelease) {
+                info += tr(" (pre-release)");
+            }
+            if (release.publishedAtUtc.isValid()) {
+                info += QStringLiteral(" • ") + release.publishedAtUtc.toLocalTime().date().toString(Qt::ISODate);
+            }
+            if (skipped) {
+                info += tr(" • skipped");
+            }
+            const QString notes = release.notes.trimmed();
+            if (!notes.isEmpty()) {
+                QString excerpt = notes.left(500);
+                if (notes.size() > excerpt.size()) {
+                    excerpt += QStringLiteral("...");
+                }
+                info += QLatin1Char('\n') + excerpt;
+            }
+            m_updateReleaseInfo->setText(info);
+            m_updateReleaseInfo->setVisible(true);
+        } else {
+            m_updateReleaseInfo->setVisible(false);
+        }
+    }
+
+    if (m_updateProgress) {
+        const bool activeDownload = phase == UpdateService::Phase::Downloading;
+        m_updateProgress->setVisible(activeDownload);
+        if (activeDownload) {
+            const int percent = m_updater->downloadPercent();
+            if (m_updater->downloadTotal() > 0 && percent >= 0) {
+                m_updateProgress->setRange(0, 100);
+                m_updateProgress->setValue(percent);
+            } else {
+                m_updateProgress->setRange(0, 0);
+            }
+        }
+    }
+
+    if (m_checkUpdatesBtn) {
+        m_checkUpdatesBtn->setEnabled(!busy);
+        m_checkUpdatesBtn->setText(phase == UpdateService::Phase::Checking ? tr("Checking...")
+                                                                           : tr("Check now"));
+    }
+    if (m_downloadUpdateBtn) {
+        const bool canDownload = hasRelease && !staged && !skipped
+            && (phase == UpdateService::Phase::UpdateAvailable
+                || (phase == UpdateService::Phase::Error && !m_updater->release().tarballUrl.isEmpty()));
+        m_downloadUpdateBtn->setVisible(hasRelease && !staged && phase != UpdateService::Phase::ReadyToInstall
+                                        && phase != UpdateService::Phase::Installing);
+        m_downloadUpdateBtn->setEnabled(canDownload && !busy);
+        m_downloadUpdateBtn->setText(phase == UpdateService::Phase::Downloading ? tr("Downloading...")
+                                                                                : tr("Download update"));
+    }
+    if (m_installUpdateBtn) {
+        m_installUpdateBtn->setVisible(staged || phase == UpdateService::Phase::ReadyToInstall
+                                        || phase == UpdateService::Phase::Installing);
+        m_installUpdateBtn->setEnabled(staged && phase != UpdateService::Phase::Installing);
+    }
+    if (m_skipUpdateBtn) {
+        m_skipUpdateBtn->setVisible(hasRelease && !staged && phase != UpdateService::Phase::Installing);
+        m_skipUpdateBtn->setEnabled(hasRelease && !skipped && !busy);
+    }
+}
+
+void MainWindow::maybeAutoCheckUpdates()
+{
+    if (!m_updater || !m_settings.autoCheckUpdates) {
+        return;
+    }
+    if (!UpdateService::shouldAutoCheck(m_settings.lastUpdateCheckUtc, m_settings.updateFrequency,
+                                        m_settings.updateCustomDays, QDateTime::currentDateTimeUtc())) {
+        return;
+    }
+    m_updater->checkForUpdates(m_settings.updateIncludePrereleases);
+}
+
+void MainWindow::onUpdateCheckFinished(bool updateAvailable)
+{
+    if (!m_updater) {
+        return;
+    }
+    if (m_updater->phase() != UpdateService::Phase::Error) {
+        m_settings.lastUpdateCheckUtc = QDateTime::currentDateTimeUtc();
+        if (!m_store.save(m_settings)) {
+            AppLog::warn(QStringLiteral("update"),
+                         QStringLiteral("Could not persist the last update check time"));
+        }
+    }
+    if (updateAvailable && m_updater->hasUpdate()) {
+        const UpdateRelease &release = m_updater->release();
+        const QString version = release.versionText();
+        if (version == m_settings.skippedUpdateVersion) {
+            statusBar()->showMessage(tr("Version %1 is available (skipped).").arg(version), 4000);
+        } else {
+            statusBar()->showMessage(tr("Drishti Remote %1 is available in Settings.").arg(version), 6000);
+            if (m_settings.autoDownloadUpdates) {
+                m_updater->downloadUpdate();
+            }
+        }
+    }
+    refreshUpdateUi();
 }
 
 void MainWindow::updateSessionBanner(const QString &text, bool active)

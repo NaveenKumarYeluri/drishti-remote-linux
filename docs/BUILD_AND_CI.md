@@ -10,6 +10,7 @@ Drishti Remote — Linux edition follows one rule: **GitHub Actions is the autho
 | CMake | 3.22 | Ubuntu runner |
 | Qt | 6.4 (Core, Gui, Widgets, Network, WebSockets, DBus, Svg, Concurrent, Test) | Ubuntu Qt 6.4 |
 | OpenSSL | 3.x | distro OpenSSL 3 |
+| zlib | 1.x (app/tests only; update archive extraction) | distro zlib |
 | Linux headers | X11/Xtst/Xfixes/Xrandr, libpulse | runner packages |
 
 ## Local (capped) builds
@@ -54,6 +55,6 @@ These archives currently depend on system libraries. The workflow does not stamp
 - **CMake cannot find Qt6:** install the distro `qt6-base-dev` (Debian/Ubuntu) or `qt6-base` (Arch); ensure `CMAKE_PREFIX_PATH` includes the Qt install prefix.
 - **Missing `Qt6WebSockets`:** install `libqt6websockets6-dev` / `qt6-websockets`.
 - **OpenSSL not found:** install `libssl-dev` / `openssl`; CMake needs the `OpenSSL::SSL` and `OpenSSL::Crypto` targets.
-- **Desktop build dependencies missing:** on Ubuntu 24.04, install `qt6-base-dev qt6-websockets-dev qt6-svg-dev libssl-dev libx11-dev libxtst-dev libxfixes-dev libxrandr-dev libpulse-dev` along with `cmake` and `g++`. Disable `DRISHTI_BUILD_APP` for a relay-only build.
+- **Desktop build dependencies missing:** on Ubuntu 24.04, install `qt6-base-dev qt6-websockets-dev qt6-svg-dev libssl-dev zlib1g-dev libx11-dev libxtst-dev libxfixes-dev libxrandr-dev libpulse-dev` along with `cmake` and `g++`. Disable `DRISHTI_BUILD_APP` for a relay-only build (that build does not need zlib).
 - **Tests fail to start with "could not connect to display":** run with `QT_QPA_PLATFORM=offscreen`; tests that truly need a display are gated by `DRISHTI_LINUX_E2E`.
 - **Bundled binary reports missing libraries:** `ldd ./DrishtiRemote | grep "not found"`; install the corresponding runtime libraries.
