@@ -1516,8 +1516,8 @@ private slots:
         QCOMPARE(fileReceivedSpy.count(), receivedBeforePause);
         QVERIFY(controller.setFileSendPaused(false));
         QTRY_COMPARE_WITH_TIMEOUT(fileReceivedSpy.count(), receivedBeforePause + 1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.isFileSendActive(), 5000);
         QVERIFY(!controller.isFileSendPaused());
-        QVERIFY(!controller.isFileSendActive());
 
         // Cancelling an active send notifies the host and clears the outgoing state.
         const QString cancelPath = tempDir.filePath(QStringLiteral("Kabir-cancel.bin"));
