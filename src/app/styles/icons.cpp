@@ -165,6 +165,17 @@ QPainterPath glyphPath(Icons::Name name)
         p.moveTo(18, 6.5);
         p.cubicTo(20.5, 9.5, 20.5, 14.5, 18, 17.5);
         break;
+    case Icons::Name::Record:
+        p.addEllipse(QRectF(6, 6, 12, 12));
+        break;
+    case Icons::Name::Recordings: // video camera
+        p.addRoundedRect(QRectF(3, 6, 13, 12), 2, 2);
+        p.moveTo(16, 10);
+        p.lineTo(21, 7);
+        p.lineTo(21, 17);
+        p.lineTo(16, 14);
+        p.closeSubpath();
+        break;
     case Icons::Name::Info:
         p.addEllipse(QRectF(4, 4, 16, 16));
         p.moveTo(12, 11);
@@ -211,7 +222,13 @@ QPixmap Icons::pixmap(Name name, const QString &color, int size)
     painter.setBrush(Qt::NoBrush);
     QPen pen(tint, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
     painter.setPen(pen);
-    painter.drawPath(glyphPath(name));
+    if (name == Name::Record) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(tint);
+        painter.drawEllipse(QRectF(6, 6, 12, 12));
+    } else {
+        painter.drawPath(glyphPath(name));
+    }
     // Dots in info/warning glyphs are drawn as small filled circles so they stay round.
     if (name == Name::Info || name == Name::About || name == Name::Warning) {
         painter.setBrush(tint);

@@ -30,9 +30,11 @@ struct ControllerSessionInfo;
 struct HostFileOffer;
 struct VideoFramePacket;
 class ChatPanel;
+class Chip;
 class FileProgressRow;
 class FileTransferPanel;
 class ViewerAudioController;
+class ViewerRecordingController;
 
 /// Remote screen viewer, laid out like the Windows edition: a toolbar with the host identity,
 /// display and stream-quality selectors, copyable diagnostics, fullscreen and disconnect, with
@@ -79,6 +81,9 @@ private:
     void updateFilesButton();
     void toggleAudioMute();
     void updateAudioButton();
+    void toggleRecording();
+    void stopRecording();
+    void updateRecordingUi();
     void sendChatMessage(const QString &text);
 
     // File transfer: controller -> host send queue, host offers and shared-file history.
@@ -132,6 +137,9 @@ private:
     QPushButton *m_chatButton = nullptr;
     QPushButton *m_audioButton = nullptr;
     ViewerAudioController *m_audio = nullptr;
+    QPushButton *m_recordButton = nullptr;
+    Chip *m_recChip = nullptr;
+    ViewerRecordingController *m_recorder = nullptr;
     QFrame *m_progressBox = nullptr;
     FileProgressRow *m_compactOutgoing = nullptr;
     FileProgressRow *m_compactIncoming = nullptr;

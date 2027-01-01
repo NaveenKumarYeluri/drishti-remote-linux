@@ -45,6 +45,9 @@ struct AppSettings {
     static constexpr const char *kUpdateFrequencyMonthly = "Monthly";
     static constexpr const char *kUpdateFrequencyCustomDays = "Custom days";
     static constexpr int kDefaultUpdateCustomDays = 14;
+    static constexpr int kDefaultRecordingListLimit = 10;
+    static constexpr int kMinRecordingListLimit = 1;
+    static constexpr int kMaxRecordingListLimit = 500;
 
     int schemaVersion = kSchemaVersion;
     QString deviceId;
@@ -72,6 +75,7 @@ struct AppSettings {
     int updateCustomDays = kDefaultUpdateCustomDays;
     bool updateIncludePrereleases = false;
     bool autoDownloadUpdates = false;
+    int recordingListLimit = kDefaultRecordingListLimit;
     QDateTime lastUpdateCheckUtc;
     QString skippedUpdateVersion;
     QList<SessionHistoryEntry> history;

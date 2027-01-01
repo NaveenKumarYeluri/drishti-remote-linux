@@ -107,6 +107,10 @@ Limitations: some desktops only expose clipboard contents while an application i
 
 `XdgAutostart` writes a desktop entry with `Type=Application`, `Name=Drishti Remote`, `Exec=<absolute path to DrishtiRemote>`, `X-GNOME-Autostart-enabled=true`, and removes it when the "Start at login" setting is turned off. Failure (read-only home, missing folder) is reported in Settings and never crashes the app.
 
+## Session recordings
+
+Viewer session recording is implemented in the Qt app (`src/app/services/session_recording.*`, `recording_player.*`, `recordings_library.*`, `recording_controller.*`) and needs no Linux-specific capture backend: it saves the remote JPEG frames received over the session rather than capturing the local screen. Files use the cross-platform `.drishtirec` format and live in the XDG videos-based recordings folder above; the app creates the folder on first use. Incomplete `.part` files are removed or renamed atomically when recording stops, and the **Recordings** page lists, plays, and deletes local files without touching the platform layer.
+
 ## Window behavior
 
 - `WindowAttention::request(window)` restores a minimized window, calls `activateWindow()`, and sets the X11 `_NET_WM_STATE_DEMANDS_ATTENTION` hint when available. Taskbar flashing is a Windows-only concept.

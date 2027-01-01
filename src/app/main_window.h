@@ -18,6 +18,7 @@ class QGridLayout;
 class QLabel;
 class QLineEdit;
 class QProgressBar;
+class QSpinBox;
 class QStackedWidget;
 class QVBoxLayout;
 
@@ -44,7 +45,7 @@ private slots:
     void onConnectClicked();
 
 private:
-    enum class Page { Home, Connect, Sessions, Settings, About };
+    enum class Page { Home, Connect, Sessions, Recordings, Settings, About };
 
     void setupUi();
     QWidget *createSidebar();
@@ -55,10 +56,18 @@ private:
     QWidget *createHomePage();
     QWidget *createConnectPage();
     QWidget *createSessionsPage();
+    QWidget *createRecordingsPage();
     QWidget *createSettingsPage();
     QWidget *createAboutPage();
     QWidget *wrapPage(QWidget *inner, int maxWidth) const;
 
+    void refreshRecordings();
+    void openRecording(const QString &path);
+    void confirmDeleteRecording(const QString &path);
+    bool deleteRecordingFile(const QString &path);
+    void openRecordingsFolder();
+    void onRecordingListLimitChanged(int value);
+    void setRecordingsStatus(const QString &text, bool error);
     void refreshSettingsPage();
     void saveSettings();
     void updateSessionBanner(const QString &text, bool active);
@@ -140,6 +149,14 @@ private:
     QVBoxLayout *m_historyList = nullptr;
     QPushButton *m_clearHistory = nullptr;
     QLabel *m_historyEmpty = nullptr;
+
+    // Recordings
+    QString m_recordingsDirectory;
+    QSpinBox *m_recordingListLimit = nullptr;
+    QLabel *m_recordingsSummary = nullptr;
+    QLabel *m_recordingsEmpty = nullptr;
+    QLabel *m_recordingsStatus = nullptr;
+    QVBoxLayout *m_recordingsList = nullptr;
 
     // Settings
     QLineEdit *m_displayName = nullptr;

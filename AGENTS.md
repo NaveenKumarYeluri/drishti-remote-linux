@@ -2,13 +2,13 @@
 
 > **This file is the single source of truth for the project.** Update it whenever architecture, status, commands, or decisions change. Other AIs/developers should read this first, then [docs/](docs/).
 
-Last updated: 2026-12-31
+Last updated: 2027-01-01
 
 ## 1. What we are building
 
 **Drishti Remote — Linux edition** (दृष्टि = "vision/sight") is the Linux port of the open-source remote desktop application Drishti Remote.
 
-- **Now:** Qt Widgets controller with remote mouse/keyboard control and an opt-in view-only toggle, address book and session history, encrypted in-session chat, clipboard sync for text/images/copied files in both directions, viewer file transfer (queued sends with drag-and-drop, host offer Receive/Decline with session auto-accept, progress, pause/cancel/retry, shared-file history), remote system-audio playback with Mute/Unmute, and opt-in attended X11 hosting (XTest control, or view-only fallback when input injection is unavailable, plus opt-in system-audio sharing) over direct TCP or shared relay, plus the self-hosted relay. Interactive cross-edition verification is pending.
+- **Now:** Qt Widgets controller with remote mouse/keyboard control and an opt-in view-only toggle, address book and session history, encrypted in-session chat, clipboard sync for text/images/copied files in both directions, viewer file transfer (queued sends with drag-and-drop, host offer Receive/Decline with session auto-accept, progress, pause/cancel/retry, shared-file history), remote system-audio playback with Mute/Unmute, local session recording and playback (`.drishtirec`, Record/Stop + `REC mm:ss`, Recordings page with confirmed delete and 1–500 list limit, built-in playback window), and opt-in attended X11 hosting (XTest control, or view-only fallback when input injection is unavailable, plus opt-in system-audio sharing) over direct TCP or shared relay, plus the self-hosted relay. Interactive cross-edition verification is pending.
 - **Interoperability (hard requirement):** wire-compatible with the Windows edition (`https://github.com/NaveenKumarYeluri/drishti-remote`, .NET 11 + Avalonia) — same protocol v1, same 9-digit device IDs, same relay server, Linux ⇄ Windows sessions in both directions.
 - **Derivation:** the protocol design, relay behavior, feature set, tests structure, branding, and docs are adapted from the upstream Windows edition (AGPL-3.0-or-later). All C++ code in this repo is a from-scratch implementation of the same wire protocol; the Linux platform layer, packaging, scripts, and CI are new. See [NOTICE.md](NOTICE.md).
 - **License:** GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later).
@@ -91,11 +91,12 @@ src/
     RelayHub, WebSocket endpoints /ws/host + /ws/control, /healthz, /api/info,
     landing page, favicon, pause mode, loopback control endpoint, RelayUdpReflector
   app/                                  Executable `DrishtiRemote` (Qt Widgets):
-    main.cpp, MainWindow                Sidebar shell + pages (Home, Connect, Sessions, Settings, About)
+    main.cpp, MainWindow                Sidebar shell + pages (Home, Connect, Sessions, Recordings, Settings, About)
     ConsentDialog, ViewerWindow, HostChatDialog, ChatPanel, RecordingWindow
-    viewmodels/                         Headless-testable QObject view models + commands
+    viewmodels/                         Headless-testable QObject view models + commands (planned)
     services/                           AppLog (rotating), VirtualKeys (Avalonia-equivalent VK map),
-                                        Updater, LocalRelayManager, SessionRecorder/Player, Diagnostics
+                                        Updater, LocalRelayManager, SessionRecorder/Player,
+                                        RecordingsLibrary, ViewerRecordingController, Diagnostics
     styles/                             QSS theme (dark/light), vector icon resources (QtSvg)
 tests/                                  QtTest suites mirroring upstream test areas:
     crypto, protocol codecs/rules, TCP framing, UDP transport/P2P, handshake,
@@ -114,6 +115,7 @@ The architecture mirrors the upstream Windows edition ([docs/ARCHITECTURE.md](do
 - Handshake: SRP-6a (RFC 3526 group 14, SHA-256, identity `drishti`), then AES-256-GCM with directional HKDF keys and counter nonces. Plaintext packets: `[kind:1][payload]` — 1 video, 2 control JSON, 3 clipboard text, 4 file chunk, 5 clipboard image, 6 audio.
 - Host service: direct listener, LAN discovery (UDP 47825), relay loop with backoff, 5-minute OTP rotation, consent prompts (60 s, Deny default), per-session runners with view-only enforcement, XTest input injection (view-only fallback when unavailable), clipboard polling (~700 ms) for text/images/copied files, per-session system-audio capture (opt-in `shareAudio` via `audioCaptureFactory`; `supportsAudio` advertised only when `tryStart` succeeds), host→controller file transfer.
 - Controller service: connect (direct/relay), handshake, viewer events, input/clipboard/file/chat helpers (chat stays available in view-only), view-only local enforcement, outgoing file pause/resume/cancel (`setFileSendPaused`, `cancelFileSend`), host-file offers with Receive/Decline (60 s timeout) and progress/completion/cancel events, automatic clipboard file batches with per-group limits and echo suppression, and validated `audioReceived` chunks when the host advertises audio. The app passes `LinuxClipboard` to both host and controller, shows viewer notices for clipboard files/errors, and marks copied diagnostics as already seen. The Qt viewer forwards keyboard/mouse/wheel/text over the letterboxed screen surface, maps Qt keys to Windows VKs (`src/app/services/virtual_keys`), and releases all held inputs on focus loss, chat focus, or close. `ViewerWindow` owns the shared right-side pane (Chat and Files tabs via `FileTransferPanel`), the top-of-screen host offer banner, compact transfer progress, drag-and-drop/multi-select send queue, shared-file history, and viewer system-audio playback (`ViewerAudioController`: lazy start, Mute/Unmute at volume 80/0, one-time unavailable notice, stop on close/dispose).
+- Session recording: `ViewerRecordingController` wraps `SessionRecorder` to write received JPEG frames to local `.drishtirec` files (video only, local-only, allowed in view-only). `ViewerWindow` adds a Record/Stop button and `REC mm:ss` chip, stopping on session close, viewer dispose, or size/frame limits. `SessionRecordingFile` validates magic/version, monotonic frames, footer count/duration, and no trailing data; `.part` files are renamed atomically on stop or removed when empty/failed. `RecordingPlayer` owns validated playback state and coalesced `QtConcurrent` frame decode; `RecordingWindow` renders the letterboxed frame with seek/play controls. `RecordingsLibrary` lists valid files newest-first up to `recordingListLimit` (default 10, clamped 1–500) and deletes only confirmed `.drishtirec` files strictly inside the recordings folder; `MainWindow` wires the Recordings page, folder opening, status messages, and confirmation dialog.
 
 ### C++/Qt implementation model (differs from upstream's async/await)
 
@@ -204,7 +206,7 @@ ctest --test-dir build --output-on-failure
 - [ ] Wayland portal capture and uinput input
 
 ### Phase 4 — App (Qt Widgets)
-- [x] Windows-style MainWindow with five scrollable pages, branded sidebar, vector glyphs, and Dark/Light/System palettes
+- [x] Windows-style MainWindow with six scrollable pages (including Recordings), branded sidebar, vector glyphs, and Dark/Light/System palettes
 - [x] Direct and relay controller with remote mouse/keyboard control, per-session view-only toggle, live JPEG viewer, fullscreen and disconnect
 - [x] Opt-in host sharing controls, rotating code, route status and timed host consent dialog
 - [x] Viewer display selection, streaming presets, ping quality and copyable diagnostics
@@ -213,7 +215,7 @@ ctest --test-dir build --output-on-failure
 - [x] Clipboard sync wiring for text, images, and copied files in both directions, with viewer notices and diagnostics-copy suppression
 - [x] Viewer file transfer UI: Send file (multi-select/drag-and-drop), host offer banner with Receive/Decline and session auto-accept, compact and side-panel progress, Pause/Resume/Cancel/Retry/Dismiss, shared-file history, and viewer notices
 - [x] Viewer system-audio playback with Mute/Unmute, one-time unavailable notice, and Host Settings **Share system audio** control
-- [ ] Session recording UI
+- [x] Session recording UI (viewer Record/Stop + REC chip, Recordings page with list limit/delete/open folder, built-in playback window)
 - [ ] Diagnostics, local relay controls, autostart and updater UI
 
 ### Phase 5 — Packaging, CI, docs, release

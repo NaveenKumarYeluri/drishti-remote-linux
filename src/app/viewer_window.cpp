@@ -6,8 +6,10 @@
 #include "core/services/session_diagnostics.h"
 #include "file_transfer_panel.h"
 #include "app/services/audio_playback_controller.h"
+#include "app/services/recording_controller.h"
 #include "app/services/virtual_keys.h"
 #include "platform/linux_audio.h"
+#include "platform/linux_paths.h"
 #include "styles/icons.h"
 #include "styles/ui_helpers.h"
 
@@ -285,6 +287,23 @@ ViewerWindow::ViewerWindow(const ControllerSessionInfo &info, ControllerService 
         actionRow->addWidget(m_audioButton, 0, Qt::AlignVCenter);
     }
 
+    m_recorder = new ViewerRecordingController(info.hostName.trimmed(), LinuxPaths::recordingsDir(),
+                                               QCoreApplication::applicationVersion(), this);
+    m_recChip = Ui::chip(QString(), QStringLiteral("chipError"), toolbar);
+    m_recChip->setToolTip(tr("Recording the remote video stream to this PC"));
+    m_recChip->hide();
+    actionRow->addWidget(m_recChip, 0, Qt::AlignVCenter);
+
+    m_recordButton = Ui::button(tr("Record"), "secondary", toolbar);
+    m_recordButton->setIcon(Icons::pixmap(Icons::Name::Record, QStringLiteral("#EF4444"), 13));
+    m_recordButton->setIconSize(QSize(14, 14));
+    m_recordButton->setToolTip(tr("Record the remote screen to a local .drishtirec file (video only)"));
+    connect(m_recordButton, &QPushButton::clicked, this, &ViewerWindow::toggleRecording);
+    connect(m_recorder, &ViewerRecordingController::notice, this, &ViewerWindow::showNotice);
+    connect(m_recorder, &ViewerRecordingController::recordingChanged, this,
+            [this](bool) { updateRecordingUi(); });
+    actionRow->addWidget(m_recordButton, 0, Qt::AlignVCenter);
+
     auto *fullscreen = Ui::button(tr("Fullscreen"), "secondary", toolbar);
     fullscreen->setIcon(Icons::pixmap(Icons::Name::Monitor, qApp->palette().color(QPalette::WindowText).name(), 13));
     fullscreen->setToolTip(tr("Toggle fullscreen (F11)"));
@@ -468,6 +487,7 @@ ViewerWindow::ViewerWindow(const ControllerSessionInfo &info, ControllerService 
     connect(chatShortcut, &QShortcut::activated, this, &ViewerWindow::toggleChat);
     connect(disconnect, &QPushButton::clicked, this, &QDialog::reject);
     connect(this, &QDialog::finished, this, [this]() {
+        stopRecording();
         if (m_audio) {
             m_audio->stop();
         }
@@ -480,6 +500,7 @@ ViewerWindow::ViewerWindow(const ControllerSessionInfo &info, ControllerService 
                     &ViewerAudioController::onAudioChunk);
         }
         connect(m_controller, &ControllerService::closed, this, [this](const QString &) {
+            stopRecording();
             if (m_audio) {
                 m_audio->stop();
             }
@@ -528,7 +549,9 @@ ViewerWindow::ViewerWindow(const ControllerSessionInfo &info, ControllerService 
     auto *statsTimer = new QTimer(this);
     statsTimer->setInterval(1000);
     connect(statsTimer, &QTimer::timeout, this, &ViewerWindow::updateStats);
+    connect(statsTimer, &QTimer::timeout, this, &ViewerWindow::updateRecordingUi);
     statsTimer->start();
+    updateRecordingUi();
 
     auto *pingTimer = new QTimer(this);
     pingTimer->setInterval(2000);
@@ -550,6 +573,10 @@ ViewerWindow::ViewerWindow(const ControllerSessionInfo &info, ControllerService 
 
 ViewerWindow::~ViewerWindow()
 {
+    if (m_recorder && m_recorder->isRecording()) {
+        m_recorder->disconnect(this);
+        m_recorder->stop();
+    }
     if (m_audio) {
         m_audio->stop();
     }
@@ -888,6 +915,9 @@ bool ViewerWindow::eventFilter(QObject *watched, QEvent *event)
 void ViewerWindow::showFrame(const VideoFramePacket &frame)
 {
     if (frame.format == VideoFramePacket::kFormatJpeg && !frame.data.isEmpty()) {
+        if (m_recorder) {
+            m_recorder->writeFrame(frame);
+        }
         ++m_framesReceived;
         m_bytesReceived += frame.data.size();
         m_pendingFrame = frame.data;
@@ -1214,6 +1244,48 @@ void ViewerWindow::updateAudioButton()
     }
     m_audioButton->setText(m_audio->buttonText());
     m_audioButton->setToolTip(m_audio->buttonToolTip());
+}
+
+void ViewerWindow::toggleRecording()
+{
+    if (!m_recorder) {
+        return;
+    }
+    if (m_recorder->isRecording()) {
+        stopRecording();
+        return;
+    }
+    if (!m_controller || !m_controller->isConnected()) {
+        updateRecordingUi();
+        return;
+    }
+    m_recorder->start();
+    updateRecordingUi();
+}
+
+void ViewerWindow::stopRecording()
+{
+    if (m_recorder && m_recorder->isRecording()) {
+        m_recorder->stop();
+    }
+    updateRecordingUi();
+}
+
+void ViewerWindow::updateRecordingUi()
+{
+    if (!m_recorder || !m_recordButton) {
+        return;
+    }
+    const bool recording = m_recorder->isRecording();
+    const bool connected = m_controller && m_controller->isConnected();
+    m_recordButton->setText(m_recorder->buttonText());
+    m_recordButton->setEnabled(connected);
+    m_recordButton->setIcon(Icons::pixmap(Icons::Name::Record,
+                                          recording ? QStringLiteral("#FCA5A5") : QStringLiteral("#EF4444"), 13));
+    if (m_recChip) {
+        m_recChip->setText(m_recorder->elapsedText());
+        m_recChip->setVisible(recording);
+    }
 }
 
 void ViewerWindow::sendChatMessage(const QString &text)

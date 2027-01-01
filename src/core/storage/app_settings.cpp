@@ -164,6 +164,7 @@ void AppSettings::normalize()
     if (updateCustomDays < 1 || updateCustomDays > 365) {
         updateCustomDays = kDefaultUpdateCustomDays;
     }
+    recordingListLimit = qBound(kMinRecordingListLimit, recordingListLimit, kMaxRecordingListLimit);
     if (!lastUpdateCheckUtc.isValid()) {
         lastUpdateCheckUtc = QDateTime();
     } else {
@@ -261,6 +262,7 @@ QJsonObject AppSettings::toJson() const
     obj[QStringLiteral("updateCustomDays")] = updateCustomDays;
     obj[QStringLiteral("updateIncludePrereleases")] = updateIncludePrereleases;
     obj[QStringLiteral("autoDownloadUpdates")] = autoDownloadUpdates;
+    obj[QStringLiteral("recordingListLimit")] = recordingListLimit;
     if (lastUpdateCheckUtc.isValid()) {
         obj[QStringLiteral("lastUpdateCheckUtc")] = iso(lastUpdateCheckUtc);
     }
@@ -335,6 +337,8 @@ AppSettings AppSettings::fromJson(const QJsonObject &obj)
     s.updateCustomDays = obj.value(QStringLiteral("updateCustomDays")).toInt(kDefaultUpdateCustomDays);
     s.updateIncludePrereleases = obj.value(QStringLiteral("updateIncludePrereleases")).toBool(false);
     s.autoDownloadUpdates = obj.value(QStringLiteral("autoDownloadUpdates")).toBool(false);
+    s.recordingListLimit = obj.value(QStringLiteral("recordingListLimit"))
+                               .toInt(kDefaultRecordingListLimit);
     s.lastUpdateCheckUtc = parseDate(obj, "lastUpdateCheckUtc");
     s.skippedUpdateVersion = obj.value(QStringLiteral("skippedUpdateVersion")).toString();
 

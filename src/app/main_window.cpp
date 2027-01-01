@@ -6,12 +6,15 @@
 #include "core/services/host_service.h"
 #include "core/storage/address_book.h"
 #include "core/storage/session_history.h"
+#include "app/services/recordings_library.h"
 #include "host_chat_dialog.h"
 #include "platform/linux_audio.h"
 #include "platform/linux_clipboard.h"
+#include "platform/linux_paths.h"
 #include "platform/linux_session.h"
 #include "platform/x11_input_sink.h"
 #include "platform/x11_screen_capture.h"
+#include "recording_window.h"
 #include "styles/theme.h"
 #include "styles/ui_helpers.h"
 #include "viewer_window.h"
@@ -25,6 +28,8 @@
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDir>
+#include <QFileInfo>
 #include <QGridLayout>
 #include <QLocale>
 #include <QStyle>
@@ -40,6 +45,7 @@
 #include <QProgressBar>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QSpinBox>
 #include <QStackedWidget>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -134,6 +140,7 @@ void clearLayout(QLayout *layout)
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , m_settings(m_store.load())
+    , m_recordingsDirectory(LinuxPaths::recordingsDir())
 {
     Theme::apply(*qApp, m_settings.theme);
     m_clipboard = new LinuxClipboard(this);
@@ -205,6 +212,7 @@ QWidget *MainWindow::createSidebar()
     addNav(Page::Home, tr("This PC"), Icons::Name::Home);
     addNav(Page::Connect, tr("Connect"), Icons::Name::Connect);
     addNav(Page::Sessions, tr("Sessions"), Icons::Name::Sessions);
+    addNav(Page::Recordings, tr("Recordings"), Icons::Name::Recordings);
     addNav(Page::Settings, tr("Settings"), Icons::Name::Settings);
     addNav(Page::About, tr("About"), Icons::Name::About);
     layout->addLayout(nav);
@@ -260,6 +268,7 @@ QWidget *MainWindow::createContent()
     addPage(Page::Home, createHomePage());
     addPage(Page::Connect, createConnectPage());
     addPage(Page::Sessions, createSessionsPage());
+    addPage(Page::Recordings, createRecordingsPage());
     addPage(Page::Settings, createSettingsPage());
     addPage(Page::About, createAboutPage());
     return content;
@@ -299,6 +308,9 @@ void MainWindow::navigateTo(Page page)
     m_stack->setCurrentIndex(static_cast<int>(page));
     for (auto it = m_navButtons.cbegin(); it != m_navButtons.cend(); ++it) {
         it.value()->setChecked(it.key() == page);
+    }
+    if (page == Page::Recordings) {
+        refreshRecordings();
     }
 }
 
@@ -669,6 +681,213 @@ QWidget *MainWindow::createSessionsPage()
     addRow(layout, m_historyCard);
     refreshHistory();
     return wrapPage(page, 1000);
+}
+
+// ---------------------------------------------------------------- Recordings
+
+QWidget *MainWindow::createRecordingsPage()
+{
+    auto *page = new QWidget;
+    auto *layout = pageLayout(page);
+
+    addRow(layout, headerRow(
+                       tr("Recordings"),
+                       tr("Session recordings are saved locally as .drishtirec files. They capture the remote video stream only (not chat, clipboard, or files) and stay on this PC."),
+                       page));
+
+    auto *folderCard = card(page);
+    auto *folderLayout = cardLayout(folderCard, 20, 10);
+    folderLayout->addWidget(fieldLabel(tr("RECORDINGS FOLDER"), folderCard));
+    auto *path = label(QDir::toNativeSeparators(m_recordingsDirectory), "mono", folderCard);
+    path->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    path->setWordWrap(true);
+    folderLayout->addWidget(path);
+
+    auto *folderControls = new QHBoxLayout;
+    folderControls->setSpacing(10);
+    folderControls->addWidget(caption(tr("Show latest"), folderCard), 0, Qt::AlignVCenter);
+    m_recordingListLimit = new QSpinBox(folderCard);
+    m_recordingListLimit->setRange(AppSettings::kMinRecordingListLimit, AppSettings::kMaxRecordingListLimit);
+    m_recordingListLimit->setSuffix(tr(" recordings (1-500)"));
+    m_recordingListLimit->setValue(m_settings.recordingListLimit);
+    m_recordingListLimit->setToolTip(tr("How many recent recordings to show on this page"));
+    connect(m_recordingListLimit, &QSpinBox::valueChanged, this, &MainWindow::onRecordingListLimitChanged);
+    folderControls->addWidget(m_recordingListLimit, 0, Qt::AlignVCenter);
+    folderControls->addStretch(1);
+    auto *refresh = button(tr("Refresh"), "secondary", folderCard, Icons::Name::Refresh);
+    refresh->setIcon(Icons::pixmap(Icons::Name::Refresh,
+                                   palette().color(QPalette::WindowText).name(), 14));
+    refresh->setIconSize(QSize(14, 14));
+    connect(refresh, &QPushButton::clicked, this, &MainWindow::refreshRecordings);
+    folderControls->addWidget(refresh, 0, Qt::AlignVCenter);
+    auto *openFolder = button(tr("Open recordings folder"), "secondary", folderCard);
+    openFolder->setIcon(Icons::pixmap(Icons::Name::File,
+                                      palette().color(QPalette::WindowText).name(), 14));
+    openFolder->setIconSize(QSize(14, 14));
+    connect(openFolder, &QPushButton::clicked, this, &MainWindow::openRecordingsFolder);
+    folderControls->addWidget(openFolder, 0, Qt::AlignVCenter);
+    folderLayout->addLayout(folderControls);
+    addRow(layout, folderCard);
+
+    auto *listCard = card(page);
+    auto *listLayout = cardLayout(listCard, 20, 12);
+    m_recordingsSummary = caption(QString(), listCard);
+    listLayout->addWidget(m_recordingsSummary);
+    m_recordingsEmpty = caption(
+        tr("No recordings yet. Start a recording from the viewer toolbar while connected to a remote PC."),
+        listCard);
+    m_recordingsEmpty->setWordWrap(true);
+    listLayout->addWidget(m_recordingsEmpty);
+    m_recordingsList = new QVBoxLayout;
+    m_recordingsList->setSpacing(8);
+    listLayout->addLayout(m_recordingsList);
+    m_recordingsStatus = label(QString(), "statusText", listCard);
+    m_recordingsStatus->hide();
+    listLayout->addWidget(m_recordingsStatus);
+    addRow(layout, listCard);
+
+    refreshRecordings();
+    return wrapPage(page, 1000);
+}
+
+void MainWindow::refreshRecordings()
+{
+    if (!m_recordingsList || !m_recordingsSummary || !m_recordingsEmpty) {
+        return;
+    }
+    clearLayout(m_recordingsList);
+    const int limit = qBound(AppSettings::kMinRecordingListLimit, m_settings.recordingListLimit,
+                             AppSettings::kMaxRecordingListLimit);
+    const RecordingsLibrary library(m_recordingsDirectory);
+    const RecordingListResult result = library.list(limit);
+    if (!result.ok) {
+        m_recordingsSummary->clear();
+        m_recordingsEmpty->hide();
+        setRecordingsStatus(result.errorMessage.isEmpty() ? tr("Could not read the recordings folder.")
+                                                          : result.errorMessage,
+                            true);
+        return;
+    }
+    setRecordingsStatus(QString(), false);
+    const int shown = result.rows.size();
+    if (shown == 0) {
+        m_recordingsSummary->clear();
+    } else if (result.totalCount > shown) {
+        m_recordingsSummary->setText(
+            tr("Showing the latest %1 of %2 recordings. Older recordings are still in the folder.")
+                .arg(shown)
+                .arg(result.totalCount));
+    } else {
+        m_recordingsSummary->setText(tr("Showing %1 recording(s).").arg(shown));
+    }
+    m_recordingsEmpty->setVisible(result.totalCount == 0);
+    for (const RecordingRow &item : result.rows) {
+        auto *row = subtle(m_recordingsList->parentWidget());
+        auto *rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(10, 10, 10, 10);
+        rowLayout->setSpacing(12);
+        rowLayout->addWidget(iconTile(Icons::Name::Recordings, QStringLiteral("iconAccent"), row), 0,
+                             Qt::AlignVCenter);
+        auto *titles = new QVBoxLayout;
+        titles->setSpacing(2);
+        auto *name = label(item.fileName, "h3", row);
+        name->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        titles->addWidget(name);
+        titles->addWidget(caption(item.detailText(), row));
+        rowLayout->addLayout(titles, 1);
+        auto *play = button(tr("Play"), "secondary", row);
+        connect(play, &QPushButton::clicked, this, [this, path = item.filePath] { openRecording(path); });
+        rowLayout->addWidget(play, 0, Qt::AlignVCenter);
+        auto *remove = button(tr("Delete"), "dangerOutline", row);
+        connect(remove, &QPushButton::clicked, this,
+                [this, path = item.filePath] { confirmDeleteRecording(path); });
+        rowLayout->addWidget(remove, 0, Qt::AlignVCenter);
+        m_recordingsList->addWidget(row);
+    }
+}
+
+void MainWindow::openRecording(const QString &path)
+{
+    auto *window = new RecordingWindow(path, this);
+    if (!window->isOpen()) {
+        const QString message = window->errorMessage();
+        setRecordingsStatus(message.isEmpty() ? tr("Could not open the recording file.") : message, true);
+        window->deleteLater();
+        return;
+    }
+    setRecordingsStatus(QString(), false);
+    window->show();
+    window->raise();
+    window->activateWindow();
+}
+
+void MainWindow::confirmDeleteRecording(const QString &path)
+{
+    QMessageBox box(QMessageBox::Question, tr("Delete recording?"),
+                    tr("%1 will be permanently deleted from this PC.").arg(QFileInfo(path).fileName()),
+                    QMessageBox::NoButton, this);
+    auto *deleteButton = box.addButton(tr("Delete"), QMessageBox::DestructiveRole);
+    auto *cancelButton = box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(cancelButton);
+    box.setEscapeButton(cancelButton);
+    box.exec();
+    if (box.clickedButton() != deleteButton) {
+        return;
+    }
+    deleteRecordingFile(path);
+}
+
+bool MainWindow::deleteRecordingFile(const QString &path)
+{
+    const RecordingsLibrary library(m_recordingsDirectory);
+    QString error;
+    if (!library.deleteRecording(path, &error)) {
+        setRecordingsStatus(error.isEmpty() ? tr("Could not delete the recording.") : error, true);
+        return false;
+    }
+    refreshRecordings();
+    setRecordingsStatus(tr("Recording deleted."), false);
+    return true;
+}
+
+void MainWindow::openRecordingsFolder()
+{
+    const RecordingsLibrary library(m_recordingsDirectory);
+    QString error;
+    if (!library.ensureDirectory(&error)) {
+        setRecordingsStatus(error.isEmpty() ? tr("Could not open the recordings folder.") : error, true);
+        return;
+    }
+    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(m_recordingsDirectory))) {
+        setRecordingsStatus(tr("Could not open the recordings folder."), true);
+        return;
+    }
+}
+
+void MainWindow::onRecordingListLimitChanged(int value)
+{
+    const int limit = qBound(AppSettings::kMinRecordingListLimit, value, AppSettings::kMaxRecordingListLimit);
+    if (m_settings.recordingListLimit == limit) {
+        return;
+    }
+    m_settings.recordingListLimit = limit;
+    const bool saved = m_store.save(m_settings);
+    refreshRecordings();
+    if (!saved) {
+        setRecordingsStatus(tr("The recordings list setting could not be saved."), true);
+    }
+}
+
+void MainWindow::setRecordingsStatus(const QString &text, bool error)
+{
+    if (!m_recordingsStatus) {
+        return;
+    }
+    m_recordingsStatus->setObjectName(error ? QStringLiteral("statusError") : QStringLiteral("statusSuccess"));
+    m_recordingsStatus->setText(text);
+    m_recordingsStatus->setVisible(!text.isEmpty());
+    m_recordingsStatus->style()->unpolish(m_recordingsStatus);
+    m_recordingsStatus->style()->polish(m_recordingsStatus);
 }
 
 // ---------------------------------------------------------------- Settings
@@ -1408,6 +1627,10 @@ void MainWindow::refreshSettingsPage()
     if (m_shareAudio) {
         m_shareAudio->setChecked(m_settings.shareAudio);
     }
+    if (m_recordingListLimit) {
+        const QSignalBlocker blocker(m_recordingListLimit);
+        m_recordingListLimit->setValue(m_settings.recordingListLimit);
+    }
     m_controllerName->setText(m_settings.effectiveControllerName());
     updateRelayHint();
 }
@@ -1428,6 +1651,9 @@ void MainWindow::saveSettings()
     updated.relayUrl = relay.toString();
     updated.theme = m_theme->currentData().toString();
     updated.shareAudio = m_shareAudio && m_shareAudio->isChecked();
+    if (m_recordingListLimit) {
+        updated.recordingListLimit = m_recordingListLimit->value();
+    }
     if (!m_store.save(updated)) {
         m_settingsStatus->setObjectName(QStringLiteral("statusError"));
         m_settingsStatus->setText(tr("Settings were not saved. Check that your settings directory is writable."));

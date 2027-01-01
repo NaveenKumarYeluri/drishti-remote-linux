@@ -1,4 +1,8 @@
 #include "app/services/audio_playback_controller.h"
+#include "app/services/recording_controller.h"
+#include "app/services/recording_player.h"
+#include "app/services/recordings_library.h"
+#include "app/services/session_recording.h"
 #include "app/services/virtual_keys.h"
 #include "core/crypto/one_time_code.h"
 #include "core/crypto/secure_channel.h"
@@ -27,11 +31,17 @@
 #include "core/transport/udp_transport.h"
 
 #include <atomic>
+#include <cstring>
 #include <memory>
 
+#include <QBuffer>
+#include <QColor>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QHostAddress>
+#include <QImage>
+#include <QTimeZone>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSignalSpy>
@@ -253,6 +263,118 @@ public:
 
     std::shared_ptr<Shared> shared;
 };
+
+void appendLe32(QByteArray &out, qint32 value)
+{
+    char buffer[4];
+    qToLittleEndian(value, buffer);
+    out.append(buffer, 4);
+}
+
+void appendLe64(QByteArray &out, qint64 value)
+{
+    char buffer[8];
+    qToLittleEndian(value, buffer);
+    out.append(buffer, 8);
+}
+
+QByteArray recordingMagic()
+{
+    return QByteArray(SessionRecordingConstants::kMagic, 8);
+}
+
+QByteArray metadataJson(int format = SessionRecordingConstants::kFormatVersion)
+{
+    return QByteArrayLiteral("{\"format\":") + QByteArray::number(format)
+        + QByteArrayLiteral(",\"appVersion\":\"1.0\",\"hostName\":\"Meera-PC\","
+                            "\"startedUtc\":\"2026-04-05T10:15:00.000Z\"}");
+}
+
+QByteArray recordingHeaderBytes(const QByteArray &json = metadataJson())
+{
+    QByteArray out = recordingMagic();
+    out.append(static_cast<char>(SessionRecordingConstants::kRecordMetadata));
+    appendLe32(out, json.size());
+    out.append(json);
+    return out;
+}
+
+QByteArray frameRecordBytes(qint64 timestampMs, int width, int height, const QByteArray &data)
+{
+    QByteArray out;
+    out.append(static_cast<char>(SessionRecordingConstants::kRecordFrame));
+    appendLe64(out, timestampMs);
+    appendLe32(out, width);
+    appendLe32(out, height);
+    appendLe32(out, data.size());
+    out.append(data);
+    return out;
+}
+
+QByteArray footerBytes(qint64 endedUnixMs, qint64 durationMs, int frameCount)
+{
+    QByteArray out;
+    out.append(static_cast<char>(SessionRecordingConstants::kRecordFooter));
+    appendLe64(out, endedUnixMs);
+    appendLe64(out, durationMs);
+    appendLe32(out, frameCount);
+    return out;
+}
+
+bool writeFileBytes(const QString &path, const QByteArray &data)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return false;
+    }
+    return file.write(data) == data.size() && file.flush();
+}
+
+QByteArray readFileBytes(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return {};
+    }
+    return file.readAll();
+}
+
+QByteArray makeJpeg(QColor color, int width = 32, int height = 24)
+{
+    QImage image(width, height, QImage::Format_RGB32);
+    image.fill(color);
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    image.save(&buffer, "JPEG", 95);
+    buffer.close();
+    return bytes;
+}
+
+VideoFramePacket makeVideoFrame(const QByteArray &data, int width = 32, int height = 24)
+{
+    VideoFramePacket frame;
+    frame.width = width;
+    frame.height = height;
+    frame.format = VideoFramePacket::kFormatJpeg;
+    frame.data = data;
+    return frame;
+}
+
+bool writeValidRecording(const QString &path, const QString &hostName, const QDateTime &startedUtc)
+{
+    qint64 elapsed = 0;
+    auto recorder = SessionRecorder::start(hostName, QString(), QStringLiteral("1.0"), startedUtc,
+                                           [&elapsed] { return elapsed; }, path);
+    if (!recorder) {
+        return false;
+    }
+    if (!recorder->writeFrame(makeVideoFrame(QByteArrayLiteral("jpeg-bytes"), 16, 12)).isWritten()) {
+        return false;
+    }
+    elapsed = 500;
+    return recorder->stop().saved;
+}
 
 } // namespace
 
@@ -1407,6 +1529,753 @@ private slots:
         QCOMPARE(unsupportedRaw->startCalls, 0);
         QVERIFY(unsupportedRaw->chunks.isEmpty());
         QCOMPARE(unsupportedUnavailable.count(), 0);
+    }
+
+    void recordingFormatTimeAndUniquePaths()
+    {
+        QCOMPARE(formatRecordingTime(0), QStringLiteral("0:00"));
+        QCOMPARE(formatRecordingTime(-500), QStringLiteral("0:00"));
+        QCOMPARE(formatRecordingTime(999), QStringLiteral("0:00"));
+        QCOMPARE(formatRecordingTime(1000), QStringLiteral("0:01"));
+        QCOMPARE(formatRecordingTime(5000), QStringLiteral("0:05"));
+        QCOMPARE(formatRecordingTime(65000), QStringLiteral("1:05"));
+        QCOMPARE(formatRecordingTime(3600000), QStringLiteral("60:00"));
+        QCOMPARE(formatRecordingTime(3661000), QStringLiteral("61:01"));
+
+        QCOMPARE(SessionRecorder::ensureExtension(QStringLiteral("/tmp/session")),
+                 QStringLiteral("/tmp/session.drishtirec"));
+        QCOMPARE(SessionRecorder::ensureExtension(QStringLiteral("/tmp/session.drishtirec")),
+                 QStringLiteral("/tmp/session.drishtirec"));
+        QCOMPARE(SessionRecorder::ensureExtension(QStringLiteral("/tmp/session.DRISHTIREC")),
+                 QStringLiteral("/tmp/session.DRISHTIREC"));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QDateTime started(QDate(2026, 3, 14), QTime(9, 26, 53), QTimeZone::UTC);
+        const QString base = QStringLiteral("session-")
+            + started.toLocalTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
+        const QString first = SessionRecorder::createUniqueFilePath(dir.path(), started);
+        QCOMPARE(QFileInfo(first).fileName(), base + QStringLiteral(".drishtirec"));
+        QVERIFY(writeFileBytes(first, "existing"));
+
+        const QString second = SessionRecorder::createUniqueFilePath(dir.path(), started);
+        QCOMPARE(QFileInfo(second).fileName(), base + QStringLiteral("-2.drishtirec"));
+        QVERIFY(writeFileBytes(second + QStringLiteral(".part"), "partial"));
+
+        const QString third = SessionRecorder::createUniqueFilePath(dir.path(), started);
+        QCOMPARE(QFileInfo(third).fileName(), base + QStringLiteral("-3.drishtirec"));
+    }
+
+    void sessionRecorderWritesAndReadsBack()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        qint64 elapsed = 0;
+        const QDateTime started(QDate(2026, 4, 5), QTime(12, 30, 0), QTimeZone::UTC);
+        const QByteArray frame1 = QByteArrayLiteral("jpeg-one");
+        const QByteArray frame2 = QByteArrayLiteral("jpeg-two-with-more-bytes");
+        QString error;
+        auto recorder = SessionRecorder::start(QStringLiteral("Meera-PC"), dir.path(), QStringLiteral("9.9.9"),
+                                               started, [&elapsed] { return elapsed; }, QString(),
+                                               SessionRecorderLimits{}, &error);
+        QVERIFY2(recorder != nullptr, qPrintable(error));
+        QVERIFY(recorder->isRecording());
+        QCOMPARE(recorder->hostName(), QStringLiteral("Meera-PC"));
+        QCOMPARE(recorder->appVersion(), QStringLiteral("9.9.9"));
+        QCOMPARE(recorder->startedUtc().toUTC(), started);
+        const QString finalPath = recorder->filePath();
+        QVERIFY(finalPath.endsWith(QStringLiteral(".drishtirec")));
+        QVERIFY(QFileInfo(finalPath).fileName().startsWith(QStringLiteral("session-")));
+        QVERIFY(QFile::exists(finalPath + QStringLiteral(".part")));
+        QVERIFY(!QFile::exists(finalPath));
+
+        elapsed = 1000;
+        QVERIFY(recorder->writeFrame(makeVideoFrame(frame1)).isWritten());
+        elapsed = 2500;
+        QVERIFY(recorder->writeFrame(makeVideoFrame(frame2, 64, 48)).isWritten());
+        QCOMPARE(recorder->frameCount(), 2);
+        QCOMPARE(recorder->elapsedMs(), 2500);
+        elapsed = 3000;
+        const SessionRecordingStopResult stopped = recorder->stop();
+        QVERIFY(stopped.saved);
+        QCOMPARE(stopped.filePath, finalPath);
+        QCOMPARE(stopped.frameCount, 2);
+        QCOMPARE(stopped.durationMs, 3000);
+        QVERIFY(stopped.sizeBytes > 0);
+        QVERIFY(QFile::exists(finalPath));
+        QVERIFY(!QFile::exists(finalPath + QStringLiteral(".part")));
+        QVERIFY(!recorder->isRecording());
+
+        const SessionRecordingStopResult stoppedAgain = recorder->stop();
+        QVERIFY(stoppedAgain.saved);
+        QCOMPARE(stoppedAgain.filePath, finalPath);
+        QCOMPARE(stoppedAgain.frameCount, 2);
+        const SessionRecordingWriteResult afterStop = recorder->writeFrame(makeVideoFrame(frame1));
+        QCOMPARE(afterStop.status, SessionRecordingWriteStatus::Failed);
+        QCOMPARE(afterStop.errorMessage, QStringLiteral("The recording is not active."));
+        recorder.reset();
+
+        SessionRecordingFile file;
+        QString readError;
+        QVERIFY2(file.open(finalPath, &readError), qPrintable(readError));
+        QVERIFY(file.isOpen());
+        QCOMPARE(file.filePath(), finalPath);
+        QCOMPARE(file.metadata().format, SessionRecordingConstants::kFormatVersion);
+        QCOMPARE(file.metadata().hostName, QStringLiteral("Meera-PC"));
+        QCOMPARE(file.metadata().appVersion, QStringLiteral("9.9.9"));
+        QCOMPARE(file.metadata().startedUtc.toUTC(), started);
+        QCOMPARE(file.frames().size(), 2);
+        QCOMPARE(file.frames().at(0).timestampMs, 1000);
+        QCOMPARE(file.frames().at(0).width, 32);
+        QCOMPARE(file.frames().at(0).height, 24);
+        QCOMPARE(file.frames().at(1).timestampMs, 2500);
+        QCOMPARE(file.frames().at(1).width, 64);
+        QCOMPARE(file.frames().at(1).height, 48);
+        QCOMPARE(file.durationMs(), 3000);
+        QVERIFY(file.endedUtc().isValid());
+        QCOMPARE(file.sizeBytes(), stopped.sizeBytes);
+
+        QByteArray data;
+        QVERIFY(file.readFrameData(0, data));
+        QCOMPARE(data, frame1);
+        QVERIFY(file.readFrameData(1, data));
+        QCOMPARE(data, frame2);
+        QVERIFY(!file.readFrameData(2, data));
+        QString frameError;
+        QVERIFY(!file.readFrameData(-1, data, &frameError));
+        QCOMPARE(frameError, QStringLiteral("The frame could not be read."));
+
+        SessionRecordingSummary summary;
+        QVERIFY(SessionRecordingFile::tryReadSummary(finalPath, summary));
+        QCOMPARE(summary.filePath, finalPath);
+        QCOMPARE(summary.fileName, QFileInfo(finalPath).fileName());
+        QCOMPARE(summary.hostName, QStringLiteral("Meera-PC"));
+        QCOMPARE(summary.startedUtc.toUTC(), started);
+        QCOMPARE(summary.sizeBytes, stopped.sizeBytes);
+        QVERIFY(!SessionRecordingFile::tryReadSummary(dir.filePath(QStringLiteral("missing.drishtirec")),
+                                                       summary));
+    }
+
+    void sessionRecorderClampsTimestampsAndHandlesEmptyAndBadFrames()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        qint64 elapsed = 5000;
+        auto recorder = SessionRecorder::start(QStringLiteral("Aarav-Laptop"), dir.path(), QStringLiteral("1.0"),
+                                               QDateTime::currentDateTimeUtc(), [&elapsed] { return elapsed; });
+        QVERIFY(recorder);
+        const QByteArray data = QByteArrayLiteral("frame");
+        elapsed = 5000;
+        QVERIFY(recorder->writeFrame(makeVideoFrame(data)).isWritten());
+        elapsed = 1000;
+        QVERIFY(recorder->writeFrame(makeVideoFrame(data)).isWritten());
+        elapsed = 1000;
+        const SessionRecordingStopResult stopped = recorder->stop();
+        QVERIFY(stopped.saved);
+        QCOMPARE(stopped.durationMs, 5000);
+        SessionRecordingFile file;
+        QVERIFY(file.open(stopped.filePath));
+        QCOMPARE(file.frames().size(), 2);
+        QCOMPARE(file.frames().at(0).timestampMs, 5000);
+        QCOMPARE(file.frames().at(1).timestampMs, 5000);
+        QCOMPARE(file.durationMs(), 5000);
+
+        // Zero frames deletes the partial file and reports no error.
+        elapsed = 0;
+        auto empty = SessionRecorder::start(QStringLiteral("Aarav-Laptop"), dir.path());
+        QVERIFY(empty);
+        const QString emptyPath = empty->filePath();
+        const QString emptyPartial = emptyPath + QStringLiteral(".part");
+        QVERIFY(QFile::exists(emptyPartial));
+        const SessionRecordingStopResult emptyStopped = empty->stop();
+        QVERIFY(!emptyStopped.saved);
+        QVERIFY(emptyStopped.errorMessage.isEmpty());
+        QCOMPARE(emptyStopped.frameCount, 0);
+        QVERIFY(!QFile::exists(emptyPath));
+        QVERIFY(!QFile::exists(emptyPartial));
+        empty.reset();
+
+        // Invalid frames are rejected without ending an active recording.
+        elapsed = 0;
+        auto guarded = SessionRecorder::start(QStringLiteral("Aarav-Laptop"), dir.path());
+        QVERIFY(guarded);
+        const QByteArray badData = QByteArrayLiteral("12345");
+        const SessionRecordingWriteResult emptyFrame = guarded->writeFrame(makeVideoFrame(QByteArray(), 10, 10));
+        QCOMPARE(emptyFrame.status, SessionRecordingWriteStatus::Failed);
+        QCOMPARE(emptyFrame.errorMessage, QStringLiteral("The frame could not be recorded."));
+        const SessionRecordingWriteResult badSize = guarded->writeFrame(makeVideoFrame(data, 0, 10));
+        QCOMPARE(badSize.status, SessionRecordingWriteStatus::Failed);
+        QCOMPARE(badSize.errorMessage, QStringLiteral("The frame could not be recorded."));
+        QVERIFY(guarded->isRecording());
+        QVERIFY(guarded->writeFrame(makeVideoFrame(data, 10, 10)).isWritten());
+
+        SessionRecorderLimits tinyFrame;
+        tinyFrame.maxFrameBytes = 4;
+        auto frameLimited = SessionRecorder::start(QStringLiteral("Aarav-Laptop"), dir.path(), QStringLiteral("1.0"),
+                                                   QDateTime::currentDateTimeUtc(), [&elapsed] { return elapsed; },
+                                                   QString(), tinyFrame);
+        QVERIFY(frameLimited);
+        const SessionRecordingWriteResult tooLarge = frameLimited->writeFrame(makeVideoFrame(badData, 10, 10));
+        QCOMPARE(tooLarge.status, SessionRecordingWriteStatus::Failed);
+        QCOMPARE(tooLarge.errorMessage, QStringLiteral("The frame could not be recorded."));
+        QVERIFY(frameLimited->isRecording());
+        QVERIFY(frameLimited->writeFrame(makeVideoFrame(QByteArrayLiteral("1234"), 10, 10)).isWritten());
+        QVERIFY(frameLimited->stop().saved);
+
+        // Starting in a path that is an existing file fails with the folder error.
+        const QString blockerPath = dir.filePath(QStringLiteral("blocked"));
+        QVERIFY(writeFileBytes(blockerPath, "not a directory"));
+        QString startError;
+        const auto failed = SessionRecorder::start(QStringLiteral("Aarav-Laptop"), blockerPath, QStringLiteral("1.0"),
+                                                   QDateTime::currentDateTimeUtc(), {}, {}, {}, &startError);
+        QVERIFY(!failed);
+        QCOMPARE(startError, QStringLiteral("Could not create the recordings folder."));
+    }
+
+    void sessionRecorderLimits()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        qint64 elapsed = 0;
+        const QByteArray data = QByteArrayLiteral("data");
+        SessionRecorderLimits frameLimits;
+        frameLimits.maxFrames = 2;
+        auto recorder = SessionRecorder::start(QStringLiteral("Lakshmi-PC"), dir.path(), QStringLiteral("1.0"),
+                                               QDateTime::currentDateTimeUtc(), [&elapsed] { return elapsed; },
+                                               QString(), frameLimits);
+        QVERIFY(recorder);
+        QVERIFY(recorder->writeFrame(makeVideoFrame(data)).isWritten());
+        elapsed = 100;
+        QVERIFY(recorder->writeFrame(makeVideoFrame(data)).isWritten());
+        elapsed = 200;
+        const SessionRecordingWriteResult limit = recorder->writeFrame(makeVideoFrame(data));
+        QCOMPARE(limit.status, SessionRecordingWriteStatus::LimitReached);
+        QCOMPARE(limit.errorMessage, QStringLiteral("The recording reached its maximum length."));
+        QCOMPARE(recorder->frameCount(), 2);
+        const SessionRecordingStopResult frameStopped = recorder->stop();
+        QVERIFY(frameStopped.saved);
+        QCOMPARE(frameStopped.frameCount, 2);
+
+        SessionRecorderLimits sizeLimits;
+        sizeLimits.maxFileBytes = 260;
+        elapsed = 0;
+        auto sized = SessionRecorder::start(QStringLiteral("Lakshmi-PC"), dir.path(), QStringLiteral("1.0"),
+                                            QDateTime::currentDateTimeUtc(), [&elapsed] { return elapsed; },
+                                            QString(), sizeLimits);
+        QVERIFY(sized);
+        const QByteArray small(64, 'x');
+        QVERIFY(sized->writeFrame(makeVideoFrame(small, 8, 8)).isWritten());
+        elapsed = 100;
+        const SessionRecordingWriteResult sizeLimit = sized->writeFrame(makeVideoFrame(small, 8, 8));
+        QCOMPARE(sizeLimit.status, SessionRecordingWriteStatus::LimitReached);
+        QCOMPARE(sizeLimit.errorMessage, QStringLiteral("The recording reached its maximum file size."));
+        QCOMPARE(sized->frameCount(), 1);
+        const SessionRecordingStopResult sizeStopped = sized->stop();
+        QVERIFY(sizeStopped.saved);
+        QCOMPARE(sizeStopped.frameCount, 1);
+        QVERIFY(sizeStopped.sizeBytes <= sizeLimits.maxFileBytes);
+    }
+
+    void sessionRecordingReaderValidation()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        SessionRecordingFile file;
+        QString error;
+        int caseCounter = 0;
+        const auto expectOpenError = [&](const QByteArray &bytes, const QString &expected) {
+            const QString path = dir.filePath(QStringLiteral("case-") + QString::number(++caseCounter)
+                                              + QStringLiteral(".drishtirec"));
+            if (!writeFileBytes(path, bytes)) {
+                return false;
+            }
+            QString message;
+            const bool opened = file.open(path, &message);
+            if (opened) {
+                qWarning("Expected reader error '%s' but file opened", qPrintable(expected));
+                return false;
+            }
+            if (message != expected) {
+                qWarning("Expected reader error '%s' but got '%s'", qPrintable(expected), qPrintable(message));
+                return false;
+            }
+            return true;
+        };
+
+        QVERIFY(!file.open(dir.filePath(QStringLiteral("missing.drishtirec")), &error));
+        QCOMPARE(error, QStringLiteral("Could not open the recording file."));
+        QVERIFY(expectOpenError(QByteArrayLiteral("not a recording"),
+                                QStringLiteral("The file is not a Drishti Remote recording.")));
+        QVERIFY(expectOpenError(recordingMagic(), QStringLiteral("The recording metadata is missing.")));
+        QByteArray wrongKind = recordingMagic();
+        wrongKind.append(static_cast<char>(9));
+        QVERIFY(expectOpenError(wrongKind, QStringLiteral("The recording metadata is missing.")));
+
+        QByteArray badLength = recordingMagic();
+        badLength.append(static_cast<char>(SessionRecordingConstants::kRecordMetadata));
+        appendLe32(badLength, 0);
+        QVERIFY(expectOpenError(badLength, QStringLiteral("The recording metadata is not valid.")));
+        QByteArray hugeMetadata = recordingMagic();
+        hugeMetadata.append(static_cast<char>(SessionRecordingConstants::kRecordMetadata));
+        appendLe32(hugeMetadata, SessionRecordingConstants::kMaxMetadataBytes + 1);
+        QVERIFY(expectOpenError(hugeMetadata, QStringLiteral("The recording metadata is not valid.")));
+
+        QByteArray badJson = recordingMagic();
+        badJson.append(static_cast<char>(SessionRecordingConstants::kRecordMetadata));
+        appendLe32(badJson, 4);
+        badJson.append("nope");
+        QVERIFY(expectOpenError(badJson, QStringLiteral("The recording metadata is not valid.")));
+        QVERIFY(expectOpenError(recordingHeaderBytes(metadataJson(2)),
+                                QStringLiteral("This recording was made by an unsupported version.")));
+        QByteArray stringFormat = QByteArrayLiteral("{\"format\":\"1\",\"appVersion\":\"1\",\"hostName\":\"x\"}");
+        QVERIFY(expectOpenError(recordingHeaderBytes(stringFormat),
+                                QStringLiteral("The recording metadata is not valid.")));
+
+        const QString validPath = dir.filePath(QStringLiteral("valid.drishtirec"));
+        QVERIFY(writeValidRecording(validPath, QStringLiteral("Meera-PC"),
+                                    QDateTime(QDate(2026, 4, 5), QTime(10, 15), QTimeZone::UTC)));
+        const QByteArray valid = readFileBytes(validPath);
+        QVERIFY(valid.size() > 21);
+        const int footerOffset = valid.size() - 21;
+        SessionRecordingFile parsed;
+        QVERIFY2(parsed.open(validPath, &error), qPrintable(error));
+        QCOMPARE(parsed.frames().size(), 1);
+        QCOMPARE(parsed.frames().at(0).timestampMs, 0);
+
+        QVERIFY(expectOpenError(valid.left(footerOffset),
+                                QStringLiteral("The recording is incomplete or damaged (missing footer).")));
+
+        QByteArray badFooterCount = valid;
+        {
+            char buffer[4];
+            qToLittleEndian<qint32>(9, buffer);
+            memcpy(badFooterCount.data() + badFooterCount.size() - 4, buffer, 4);
+        }
+        QVERIFY(expectOpenError(badFooterCount, QStringLiteral("The recording footer is not valid.")));
+
+        QByteArray badFooterDuration = valid;
+        {
+            char buffer[8];
+            qToLittleEndian<qint64>(-1, buffer);
+            memcpy(badFooterDuration.data() + badFooterDuration.size() - 12, buffer, 8);
+        }
+        QVERIFY(expectOpenError(badFooterDuration, QStringLiteral("The recording footer is not valid.")));
+
+        QByteArray truncatedFooter = valid.left(valid.size() - 1);
+        QVERIFY(expectOpenError(truncatedFooter, QStringLiteral("The recording is incomplete or damaged.")));
+        QVERIFY(expectOpenError(valid + QByteArrayLiteral("x"),
+                                QStringLiteral("The recording contains unexpected trailing data.")));
+        QByteArray unknownRecord = valid.left(footerOffset);
+        unknownRecord.append(static_cast<char>(9));
+        unknownRecord.append(valid.mid(footerOffset));
+        QVERIFY(expectOpenError(unknownRecord, QStringLiteral("The recording contains an unknown record.")));
+
+        const QByteArray goodData = QByteArrayLiteral("abcd");
+        QByteArray negativeTimestamp = recordingHeaderBytes();
+        negativeTimestamp.append(frameRecordBytes(-5, 10, 10, goodData));
+        negativeTimestamp.append(footerBytes(1000, 0, 1));
+        QVERIFY(expectOpenError(negativeTimestamp, QStringLiteral("The recording contains an invalid frame header.")));
+
+        QByteArray decreasingTimestamp = recordingHeaderBytes();
+        decreasingTimestamp.append(frameRecordBytes(1000, 10, 10, goodData));
+        decreasingTimestamp.append(frameRecordBytes(500, 10, 10, goodData));
+        decreasingTimestamp.append(footerBytes(2000, 1000, 2));
+        QVERIFY(expectOpenError(decreasingTimestamp, QStringLiteral("The recording contains an invalid frame header.")));
+
+        QByteArray zeroWidth = recordingHeaderBytes();
+        zeroWidth.append(frameRecordBytes(0, 0, 10, goodData));
+        zeroWidth.append(footerBytes(1000, 0, 1));
+        QVERIFY(expectOpenError(zeroWidth, QStringLiteral("The recording contains an invalid frame header.")));
+
+        QByteArray oversizedFrame = recordingHeaderBytes();
+        oversizedFrame.append(static_cast<char>(SessionRecordingConstants::kRecordFrame));
+        appendLe64(oversizedFrame, 0);
+        appendLe32(oversizedFrame, 10);
+        appendLe32(oversizedFrame, 10);
+        appendLe32(oversizedFrame, static_cast<qint32>(SessionRecordingConstants::kMaxFrameBytes + 1));
+        QVERIFY(expectOpenError(oversizedFrame, QStringLiteral("The recording contains an invalid frame header.")));
+
+        QByteArray truncatedFrame = recordingHeaderBytes();
+        truncatedFrame.append(static_cast<char>(SessionRecordingConstants::kRecordFrame));
+        appendLe64(truncatedFrame, 0);
+        appendLe32(truncatedFrame, 10);
+        appendLe32(truncatedFrame, 10);
+        appendLe32(truncatedFrame, 4);
+        truncatedFrame.append("ab");
+        QVERIFY(expectOpenError(truncatedFrame, QStringLiteral("The recording is incomplete or damaged.")));
+
+        // A sparse file larger than the accepted cap is rejected before reading.
+        QFile huge(dir.filePath(QStringLiteral("huge.drishtirec")));
+        QVERIFY(huge.open(QIODevice::WriteOnly));
+        QVERIFY(huge.resize(SessionRecordingConstants::kMaxFileBytes + 1024 * 1024 + 1));
+        huge.close();
+        QVERIFY(!file.open(huge.fileName(), &error));
+        QCOMPARE(error, QStringLiteral("The recording file is too large."));
+    }
+
+    void recordingsLibraryListsAndDeletes()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString root = dir.filePath(QStringLiteral("recordings"));
+        const QDateTime firstTime(QDate(2026, 4, 1), QTime(10, 0), QTimeZone::UTC);
+        const QDateTime secondTime(QDate(2026, 4, 2), QTime(10, 0), QTimeZone::UTC);
+        const QDateTime thirdTime(QDate(2026, 4, 3), QTime(10, 0), QTimeZone::UTC);
+        const QString firstPath = QDir(root).filePath(QStringLiteral("first.drishtirec"));
+        const QString secondPath = QDir(root).filePath(QStringLiteral("second.drishtirec"));
+        const QString thirdPath = QDir(root).filePath(QStringLiteral("third.drishtirec"));
+        QVERIFY(writeValidRecording(firstPath, QStringLiteral("Meera-PC"), firstTime));
+        QVERIFY(writeValidRecording(secondPath, QStringLiteral("Aarav-Laptop"), secondTime));
+        QVERIFY(writeValidRecording(thirdPath, QStringLiteral("Kabir-PC"), thirdTime));
+        QVERIFY(writeFileBytes(QDir(root).filePath(QStringLiteral("broken.drishtirec")), "not a recording"));
+        QVERIFY(writeFileBytes(QDir(root).filePath(QStringLiteral("notes.txt")), "hello"));
+
+        RecordingsLibrary library(root);
+        QCOMPARE(library.directoryPath(), root);
+        const RecordingListResult all = library.list(10);
+        QVERIFY(all.ok);
+        QCOMPARE(all.totalCount, 3);
+        QCOMPARE(all.rows.size(), 3);
+        QCOMPARE(all.rows.at(0).fileName, QStringLiteral("third.drishtirec"));
+        QCOMPARE(all.rows.at(0).hostName, QStringLiteral("Kabir-PC"));
+        QCOMPARE(all.rows.at(0).startedUtc.toUTC(), thirdTime);
+        QCOMPARE(all.rows.at(1).fileName, QStringLiteral("second.drishtirec"));
+        QCOMPARE(all.rows.at(2).fileName, QStringLiteral("first.drishtirec"));
+        QVERIFY(all.rows.at(0).sizeBytes > 0);
+        QCOMPARE(all.rows.at(0).startedText(),
+                 thirdTime.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm")));
+        QCOMPARE(all.rows.at(0).sizeText(), SessionDiagnostics::formatBytes(all.rows.at(0).sizeBytes));
+        QCOMPARE(all.rows.at(0).detailText(),
+                 QStringLiteral("Kabir-PC \u00B7 %1 \u00B7 %2")
+                     .arg(all.rows.at(0).startedText(), all.rows.at(0).sizeText()));
+
+        const RecordingListResult limited = library.list(2);
+        QVERIFY(limited.ok);
+        QCOMPARE(limited.totalCount, 3);
+        QCOMPARE(limited.rows.size(), 2);
+        QCOMPARE(limited.rows.at(0).fileName, QStringLiteral("third.drishtirec"));
+        QCOMPARE(limited.rows.at(1).fileName, QStringLiteral("second.drishtirec"));
+        QCOMPARE(library.list(0).rows.size(), 0);
+        QCOMPARE(library.list(0).totalCount, 3);
+
+        RecordingRow anonymous;
+        anonymous.startedUtc = firstTime;
+        anonymous.sizeBytes = 1024;
+        QCOMPARE(anonymous.detailText(),
+                 QStringLiteral("%1 \u00B7 1.0 KB")
+                     .arg(firstTime.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm"))));
+
+        const RecordingsLibrary missing(dir.filePath(QStringLiteral("missing")));
+        const RecordingListResult empty = missing.list(10);
+        QVERIFY(empty.ok);
+        QCOMPARE(empty.totalCount, 0);
+        QVERIFY(empty.rows.isEmpty());
+        QString error;
+        QVERIFY(missing.ensureDirectory(&error));
+        QVERIFY(QDir(dir.filePath(QStringLiteral("missing"))).exists());
+
+        const QString blockerPath = dir.filePath(QStringLiteral("blocker"));
+        QVERIFY(writeFileBytes(blockerPath, "x"));
+        const RecordingsLibrary blocked(blockerPath);
+        const RecordingListResult blockedList = blocked.list(10);
+        QVERIFY(!blockedList.ok);
+        QCOMPARE(blockedList.errorMessage, QStringLiteral("Could not read the recordings folder."));
+        QString folderError;
+        QVERIFY(!blocked.ensureDirectory(&folderError));
+        QCOMPARE(folderError, QStringLiteral("Could not open the recordings folder."));
+
+        // Deletion only removes .drishtirec files strictly inside the recordings folder.
+        QString deleteError;
+        const QString outside = dir.filePath(QStringLiteral("outside.drishtirec"));
+        QVERIFY(writeValidRecording(outside, QStringLiteral("Outside-PC"), firstTime));
+        QVERIFY(!library.deleteRecording(outside, &deleteError));
+        QCOMPARE(deleteError, QStringLiteral("Could not delete the recording."));
+        QVERIFY(QFile::exists(outside));
+        QVERIFY(!library.deleteRecording(QDir(root).filePath(QStringLiteral("notes.txt")), &deleteError));
+        QCOMPARE(deleteError, QStringLiteral("Could not delete the recording."));
+        QVERIFY(!library.deleteRecording(root, &deleteError));
+        QVERIFY(library.deleteRecording(secondPath, &deleteError));
+        QVERIFY(!QFile::exists(secondPath));
+        const RecordingListResult afterDelete = library.list(10);
+        QVERIFY(afterDelete.ok);
+        QCOMPARE(afterDelete.totalCount, 2);
+        QVERIFY(!library.deleteRecording(secondPath, &deleteError));
+        QCOMPARE(deleteError, QStringLiteral("Could not delete the recording."));
+    }
+
+    void viewerRecordingControllerBehavior()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        qint64 elapsed = 0;
+        ViewerRecordingController controller(QStringLiteral("Meera-PC"), dir.path(), QStringLiteral("2.0"));
+        controller.setElapsedProvider([&elapsed] { return elapsed; });
+        QSignalSpy noticeSpy(&controller, &ViewerRecordingController::notice);
+        QSignalSpy changeSpy(&controller, &ViewerRecordingController::recordingChanged);
+        QVERIFY(!controller.isRecording());
+        QCOMPARE(controller.buttonText(), QStringLiteral("Record"));
+        QCOMPARE(controller.elapsedText(), QString());
+        QVERIFY(!controller.canStart(false));
+        QVERIFY(controller.canStart(true));
+
+        QVERIFY(controller.start());
+        QVERIFY(controller.isRecording());
+        QCOMPARE(changeSpy.count(), 1);
+        QCOMPARE(changeSpy.at(0).at(0).toBool(), true);
+        QCOMPARE(noticeSpy.count(), 1);
+        const QString startedPath = controller.currentFilePath();
+        QVERIFY(startedPath.endsWith(QStringLiteral(".drishtirec")));
+        QCOMPARE(noticeSpy.at(0).at(0).toString(), QStringLiteral("Recording started: %1").arg(startedPath));
+        QVERIFY(QFile::exists(startedPath + QStringLiteral(".part")));
+        QCOMPARE(controller.buttonText(), QStringLiteral("Stop recording"));
+        elapsed = 61000;
+        QCOMPARE(controller.elapsedMs(), 61000);
+        QCOMPARE(controller.elapsedText(), QStringLiteral("REC 1:01"));
+
+        controller.writeFrame(makeVideoFrame(QByteArrayLiteral("frame-one")));
+        QCOMPARE(controller.frameCount(), 1);
+        controller.writeFrame(VideoFramePacket{});
+        QVERIFY(controller.isRecording());
+        QCOMPARE(controller.frameCount(), 1);
+
+        const QString savedMessage = controller.stop();
+        QVERIFY(!controller.isRecording());
+        QCOMPARE(changeSpy.count(), 2);
+        QCOMPARE(changeSpy.at(1).at(0).toBool(), false);
+        QCOMPARE(noticeSpy.count(), 2);
+        QCOMPARE(savedMessage, QStringLiteral("Recording saved: %1").arg(startedPath));
+        QCOMPARE(noticeSpy.at(1).at(0).toString(), savedMessage);
+        QVERIFY(QFile::exists(startedPath));
+        QVERIFY(!QFile::exists(startedPath + QStringLiteral(".part")));
+        QCOMPARE(controller.stop(), QString());
+        QCOMPARE(noticeSpy.count(), 2);
+
+        // Stopping without any captured frames removes the partial file.
+        elapsed = 0;
+        QVERIFY(controller.start());
+        const QString emptyPath = controller.currentFilePath();
+        QVERIFY(emptyPath != startedPath);
+        const QString emptyMessage = controller.stop();
+        QCOMPARE(emptyMessage, QStringLiteral("Recording stopped \u2014 no video frames were captured."));
+        QCOMPARE(noticeSpy.last().at(0).toString(), emptyMessage);
+        QVERIFY(!QFile::exists(emptyPath));
+        QVERIFY(!QFile::exists(emptyPath + QStringLiteral(".part")));
+
+        // Reaching the frame limit stops and saves automatically.
+        ViewerRecordingController limited(QStringLiteral("Aarav-Laptop"), dir.path(), QStringLiteral("2.0"));
+        limited.setElapsedProvider([&elapsed] { return elapsed; });
+        SessionRecorderLimits limits;
+        limits.maxFrames = 1;
+        limited.setRecordingLimits(limits);
+        QSignalSpy limitedNotice(&limited, &ViewerRecordingController::notice);
+        QSignalSpy limitedChange(&limited, &ViewerRecordingController::recordingChanged);
+        elapsed = 0;
+        QVERIFY(limited.start());
+        const QString limitedPath = limited.currentFilePath();
+        limited.writeFrame(makeVideoFrame(QByteArrayLiteral("one")));
+        QVERIFY(limited.isRecording());
+        limited.writeFrame(makeVideoFrame(QByteArrayLiteral("two")));
+        QVERIFY(!limited.isRecording());
+        QCOMPARE(limitedChange.count(), 2);
+        QCOMPARE(limitedNotice.count(), 2);
+        const QString limitMessage =
+            QStringLiteral("Recording stopped at the maximum length: %1").arg(limitedPath);
+        QCOMPARE(limitedNotice.at(1).at(0).toString(), limitMessage);
+        SessionRecordingFile limitedFile;
+        QVERIFY(limitedFile.open(limitedPath));
+        QCOMPARE(limitedFile.frames().size(), 1);
+
+        // A folder that cannot be created produces the user-facing start failure notice.
+        const QString blockerPath = dir.filePath(QStringLiteral("blocked-start"));
+        QVERIFY(writeFileBytes(blockerPath, "x"));
+        ViewerRecordingController failing(QStringLiteral("Meera-PC"), blockerPath, QStringLiteral("2.0"));
+        QSignalSpy failingNotice(&failing, &ViewerRecordingController::notice);
+        QSignalSpy failingChange(&failing, &ViewerRecordingController::recordingChanged);
+        QVERIFY(!failing.start());
+        QVERIFY(!failing.isRecording());
+        QCOMPARE(failingChange.count(), 0);
+        QCOMPARE(failingNotice.count(), 1);
+        QCOMPARE(failingNotice.at(0).at(0).toString(),
+                 QStringLiteral("Could not start recording. Check the recordings folder and try again."));
+    }
+
+    void recordingPlayerBehavior()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QDateTime started(QDate(2026, 4, 5), QTime(10, 15), QTimeZone::UTC);
+        const QString path = dir.filePath(QStringLiteral("play.drishtirec"));
+        qint64 elapsed = 0;
+        auto recorder = SessionRecorder::start(QStringLiteral("Meera-PC"), QString(), QStringLiteral("2.0"),
+                                               started, [&elapsed] { return elapsed; }, path);
+        QVERIFY(recorder);
+        const QByteArray redJpeg = makeJpeg(QColor(220, 40, 40));
+        const QByteArray blueJpeg = makeJpeg(QColor(40, 40, 220));
+        const QByteArray greenJpeg = makeJpeg(QColor(40, 200, 60));
+        QVERIFY(!redJpeg.isEmpty());
+        elapsed = 0;
+        QVERIFY(recorder->writeFrame(makeVideoFrame(redJpeg, 32, 24)).isWritten());
+        elapsed = 1000;
+        QVERIFY(recorder->writeFrame(makeVideoFrame(blueJpeg, 32, 24)).isWritten());
+        elapsed = 2500;
+        QVERIFY(recorder->writeFrame(makeVideoFrame(greenJpeg, 32, 24)).isWritten());
+        elapsed = 3000;
+        const SessionRecordingStopResult stopped = recorder->stop();
+        QVERIFY(stopped.saved);
+
+        RecordingPlayer player(path);
+        QVERIFY(player.isOpen());
+        QVERIFY(player.errorMessage().isEmpty());
+        QCOMPARE(player.windowTitle(), QStringLiteral("Recording \u2014 play.drishtirec"));
+        QCOMPARE(player.headerTitle(), QStringLiteral("Meera-PC"));
+        const QString dateText = started.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+        QCOMPARE(player.headerSubtitle(), QStringLiteral("%1 \u00B7 3 frames \u00B7 0:03").arg(dateText));
+        QCOMPARE(player.frameCount(), 3);
+        QCOMPARE(player.currentFrameIndex(), 0);
+        QCOMPARE(player.frameInfoText(), QStringLiteral("32\u00D724"));
+        QCOMPARE(player.durationMs(), 3000);
+        QCOMPARE(player.positionMs(), 0);
+        QCOMPARE(player.positionText(), QStringLiteral("0:00 / 0:03"));
+        QCOMPARE(player.playPauseButtonText(), QStringLiteral("Play"));
+        QVERIFY(!player.isPlaying());
+
+        QSignalSpy decodedSpy(&player, &RecordingPlayer::frameDecoded);
+        QTRY_VERIFY_WITH_TIMEOUT(decodedSpy.count() >= 1, 5000);
+        QImage first = decodedSpy.last().at(0).value<QImage>();
+        QCOMPARE(first.size(), QSize(32, 24));
+        QVERIFY(first.pixelColor(5, 5).red() > first.pixelColor(5, 5).blue() + 60);
+
+        QSignalSpy frameSpy(&player, &RecordingPlayer::frameChanged);
+        QSignalSpy positionSpy(&player, &RecordingPlayer::positionChanged);
+        player.setPositionMs(1000);
+        QCOMPARE(player.positionMs(), 1000);
+        QCOMPARE(player.currentFrameIndex(), 1);
+        QCOMPARE(positionSpy.count(), 1);
+        QCOMPARE(frameSpy.count(), 1);
+        QCOMPARE(player.positionText(), QStringLiteral("0:01 / 0:03"));
+        QCOMPARE(player.frameInfoText(), QStringLiteral("32\u00D724"));
+        QTRY_VERIFY_WITH_TIMEOUT(decodedSpy.count() >= 2, 5000);
+        QImage secondFrame = decodedSpy.last().at(0).value<QImage>();
+        QVERIFY(secondFrame.pixelColor(5, 5).blue() > secondFrame.pixelColor(5, 5).red() + 60);
+
+        // Between frames keeps the latest frame with timestamp <= position and does not re-emit.
+        const int decodedBeforeMid = decodedSpy.count();
+        player.setPositionMs(1500);
+        QCOMPARE(player.currentFrameIndex(), 1);
+        QCOMPARE(frameSpy.count(), 1);
+        QCOMPARE(positionSpy.count(), 2);
+        QCOMPARE(decodedSpy.count(), decodedBeforeMid);
+        player.setPositionMs(2500);
+        QCOMPARE(player.currentFrameIndex(), 2);
+        QCOMPARE(frameSpy.count(), 2);
+        QTRY_VERIFY_WITH_TIMEOUT(decodedSpy.count() > decodedBeforeMid, 5000);
+        QImage third = decodedSpy.last().at(0).value<QImage>();
+        QVERIFY(third.pixelColor(5, 5).green() > third.pixelColor(5, 5).blue() + 40);
+        player.setPositionMs(999999);
+        QCOMPARE(player.positionMs(), 3000);
+        QCOMPARE(player.positionText(), QStringLiteral("0:03 / 0:03"));
+        QCOMPARE(player.currentFrameIndex(), 2);
+        QCOMPARE(frameSpy.count(), 2);
+
+        // Play from the end restarts at zero; advance stops at the duration.
+        QSignalSpy playingSpy(&player, &RecordingPlayer::playingChanged);
+        player.play();
+        QVERIFY(player.isPlaying());
+        QCOMPARE(player.positionMs(), 0);
+        QCOMPARE(player.playPauseButtonText(), QStringLiteral("Pause"));
+        QCOMPARE(playingSpy.count(), 1);
+        player.advance(900);
+        QCOMPARE(player.positionMs(), 900);
+        QCOMPARE(player.currentFrameIndex(), 0);
+        player.advance(200);
+        QCOMPARE(player.positionMs(), 1100);
+        QCOMPARE(player.currentFrameIndex(), 1);
+        player.advance(5000);
+        QCOMPARE(player.positionMs(), 3000);
+        QVERIFY(!player.isPlaying());
+        QCOMPARE(player.playPauseButtonText(), QStringLiteral("Play"));
+        QCOMPARE(playingSpy.count(), 2);
+        player.pause();
+        QCOMPARE(playingSpy.count(), 2);
+        player.togglePlay();
+        QVERIFY(player.isPlaying());
+        QCOMPARE(player.positionMs(), 0);
+        player.togglePlay();
+        QVERIFY(!player.isPlaying());
+        player.dispose();
+        QVERIFY(!player.isPlaying());
+        player.setPositionMs(1000);
+        QCOMPARE(player.positionMs(), 1000);
+        player.play();
+        QVERIFY(!player.isPlaying());
+
+        // Empty recording is valid but cannot play.
+        const QString emptyPath = dir.filePath(QStringLiteral("empty.drishtirec"));
+        QByteArray emptyFile = recordingHeaderBytes();
+        emptyFile.append(footerBytes(1000, 0, 0));
+        QVERIFY(writeFileBytes(emptyPath, emptyFile));
+        RecordingPlayer emptyPlayer(emptyPath);
+        QVERIFY(emptyPlayer.isOpen());
+        QCOMPARE(emptyPlayer.frameCount(), 0);
+        QCOMPARE(emptyPlayer.frameInfoText(), QString());
+        QVERIFY(emptyPlayer.headerSubtitle().endsWith(QStringLiteral(" \u00B7 0 frames \u00B7 0:00")));
+        emptyPlayer.play();
+        QVERIFY(!emptyPlayer.isPlaying());
+        emptyPlayer.setPositionMs(500);
+        QCOMPARE(emptyPlayer.positionMs(), 0);
+
+        // Host name is optional in the header title.
+        const QString anonymousPath = dir.filePath(QStringLiteral("anonymous.drishtirec"));
+        QVERIFY(writeValidRecording(anonymousPath, QString(), started));
+        RecordingPlayer anonymousPlayer(anonymousPath);
+        QVERIFY(anonymousPlayer.isOpen());
+        QCOMPARE(anonymousPlayer.headerTitle(), QStringLiteral("Session recording"));
+
+        // Invalid files report the reader error.
+        const QString invalidPath = dir.filePath(QStringLiteral("invalid.drishtirec"));
+        QVERIFY(writeFileBytes(invalidPath, "not a recording"));
+        RecordingPlayer invalidPlayer(invalidPath);
+        QVERIFY(!invalidPlayer.isOpen());
+        QCOMPARE(invalidPlayer.errorMessage(), QStringLiteral("The file is not a Drishti Remote recording."));
+        invalidPlayer.togglePlay();
+        QVERIFY(!invalidPlayer.isPlaying());
+        invalidPlayer.setPositionMs(1000);
+        QCOMPARE(invalidPlayer.positionMs(), 0);
+    }
+
+    void appSettingsRecordingListLimit()
+    {
+        AppSettings settings = AppSettings::createDefault();
+        QCOMPARE(settings.recordingListLimit, AppSettings::kDefaultRecordingListLimit);
+        QCOMPARE(AppSettings::kDefaultRecordingListLimit, 10);
+        QCOMPARE(AppSettings::kMinRecordingListLimit, 1);
+        QCOMPARE(AppSettings::kMaxRecordingListLimit, 500);
+
+        settings.recordingListLimit = 0;
+        settings.normalize();
+        QCOMPARE(settings.recordingListLimit, 1);
+        settings.recordingListLimit = 999;
+        settings.normalize();
+        QCOMPARE(settings.recordingListLimit, 500);
+        settings.recordingListLimit = 37;
+        const QJsonObject json = settings.toJson();
+        QCOMPARE(json.value(QStringLiteral("recordingListLimit")).toInt(), 37);
+        AppSettings parsed = AppSettings::fromJson(json);
+        QCOMPARE(parsed.recordingListLimit, 37);
+        parsed.normalize();
+        QCOMPARE(parsed.recordingListLimit, 37);
+        QJsonObject missing = json;
+        missing.remove(QStringLiteral("recordingListLimit"));
+        QCOMPARE(AppSettings::fromJson(missing).recordingListLimit,
+                 AppSettings::kDefaultRecordingListLimit);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        SettingsStore store(dir.filePath(QStringLiteral("config")));
+        AppSettings saved = store.load();
+        saved.recordingListLimit = 25;
+        QVERIFY(store.save(saved));
+        QCOMPARE(store.load().recordingListLimit, 25);
     }
 
     void hostAudioSharing()

@@ -26,6 +26,8 @@ public:
         File,
         Send,
         Speaker,
+        Record,
+        Recordings,
         Info,
         Warning,
     };

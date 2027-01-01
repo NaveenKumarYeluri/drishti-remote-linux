@@ -15,10 +15,18 @@ add_executable(drishti_core_tests
     tst_core.cpp
     ../src/app/services/audio_playback_controller.cpp
     ../src/app/services/audio_playback_controller.h
+    ../src/app/services/recording_controller.cpp
+    ../src/app/services/recording_controller.h
+    ../src/app/services/recording_player.cpp
+    ../src/app/services/recording_player.h
+    ../src/app/services/recordings_library.cpp
+    ../src/app/services/recordings_library.h
+    ../src/app/services/session_recording.cpp
+    ../src/app/services/session_recording.h
     ../src/app/services/virtual_keys.cpp
     ../src/app/services/virtual_keys.h
 )
-target_link_libraries(drishti_core_tests PRIVATE drishti_core Qt6::Test Qt6::Network)
+target_link_libraries(drishti_core_tests PRIVATE drishti_core Qt6::Test Qt6::Network Qt6::Concurrent)
 target_compile_options(drishti_core_tests PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME core COMMAND drishti_core_tests)
 set_tests_properties(core PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;HOME=${CMAKE_BINARY_DIR}/test-home")

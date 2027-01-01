@@ -14,8 +14,18 @@ add_executable(DrishtiRemote
     file_transfer_panel.cpp
     host_chat_dialog.h
     host_chat_dialog.cpp
+    recording_window.h
+    recording_window.cpp
     services/audio_playback_controller.h
     services/audio_playback_controller.cpp
+    services/recording_controller.h
+    services/recording_controller.cpp
+    services/recording_player.h
+    services/recording_player.cpp
+    services/recordings_library.h
+    services/recordings_library.cpp
+    services/session_recording.h
+    services/session_recording.cpp
     services/virtual_keys.h
     services/virtual_keys.cpp
     styles/chip.h

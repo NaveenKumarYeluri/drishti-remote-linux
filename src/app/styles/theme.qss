@@ -205,7 +205,7 @@ QLabel#iconGlyph {
 }
 
 /* ---------- Inputs ---------- */
-QLineEdit, QComboBox {
+QLineEdit, QComboBox, QSpinBox {
     background-color: @surfaceAlt@;
     border: 1px solid @borderStrong@;
     border-radius: 8px;
@@ -214,7 +214,7 @@ QLineEdit, QComboBox {
     color: @textPrimary@;
 }
 
-QLineEdit:focus, QComboBox:focus {
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
     border-color: @accent@;
 }
 
@@ -400,6 +400,26 @@ QWidget#viewerToolbar {
 }
 
 QLabel#viewerScreen {
+    background-color: #05070B;
+    color: #F2F5FB;
+}
+
+/* ---------- Recording playback ---------- */
+QDialog#recordingWindow {
+    background-color: #05070B;
+}
+
+QFrame#recordingHeader {
+    background-color: @surface@;
+    border-bottom: 1px solid @cardBorder@;
+}
+
+QFrame#recordingControls {
+    background-color: @surface@;
+    border-top: 1px solid @cardBorder@;
+}
+
+QLabel#recordingScreen {
     background-color: #05070B;
     color: #F2F5FB;
 }
