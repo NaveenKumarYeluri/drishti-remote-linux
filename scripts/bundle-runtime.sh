@@ -234,12 +234,16 @@ check_bundle_elf() {
         exit 1
     fi
     while IFS= read -r line; do
-        if [[ "$line" == *libQt6Core.so* && "$line" =~ =\>[[:space:]]+(/[^[:space:]]+) ]]; then
+        if [[ "$line" != *libQt6Core.so* || "$line" != *"=>"* ]]; then
+            continue
+        fi
+        path="${line#*=> }"
+        if [[ "$path" =~ ^(.+)[[:space:]]+\(0x[0-9a-fA-F]+\)$ ]]; then
             path="${BASH_REMATCH[1]}"
-            resolved="$(readlink -f -- "$path" 2>/dev/null || true)"
-            if [[ "$(dirname -- "$resolved")" == "$lib_dir" ]]; then
-                return 0
-            fi
+        fi
+        resolved="$(readlink -f -- "$path" 2>/dev/null || true)"
+        if [[ "$(dirname -- "$resolved")" == "$lib_dir" ]]; then
+            return 0
         fi
     done <<<"$output"
     echo "The bundle is not loading its own Qt libraries: $elf" >&2

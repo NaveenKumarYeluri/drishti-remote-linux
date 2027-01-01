@@ -116,12 +116,16 @@ check_bundled_elf() {
 loads_bundled_qt() {
     local elf="$1" lib_dir="$2" line="" path="" resolved=""
     while IFS= read -r line; do
-        if [[ "$line" == *libQt6Core.so* && "$line" =~ =\>[[:space:]]+(/[^[:space:]]+) ]]; then
+        if [[ "$line" != *libQt6Core.so* || "$line" != *"=>"* ]]; then
+            continue
+        fi
+        path="${line#*=> }"
+        if [[ "$path" =~ ^(.+)[[:space:]]+\(0x[0-9a-fA-F]+\)$ ]]; then
             path="${BASH_REMATCH[1]}"
-            resolved="$(readlink -f -- "$path" 2>/dev/null || true)"
-            if [[ "$(dirname -- "$resolved")" == "$lib_dir" ]]; then
-                return 0
-            fi
+        fi
+        resolved="$(readlink -f -- "$path" 2>/dev/null || true)"
+        if [[ "$(dirname -- "$resolved")" == "$lib_dir" ]]; then
+            return 0
         fi
     done < <(ldd "$elf" 2>/dev/null || true)
     return 1
