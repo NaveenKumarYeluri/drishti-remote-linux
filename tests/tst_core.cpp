@@ -2059,6 +2059,7 @@ private slots:
         const QString receivedPath = fileReceivedSpy.at(0).at(1).toString();
         QVERIFY(QFile::exists(receivedPath));
         QCOMPARE(QFileInfo(receivedPath).size(), 70000);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.isFileSendActive(), 5000);
 
         // Pausing an outgoing send stops chunks until resumed.
         const QString pausedPath = tempDir.filePath(QStringLiteral("Ananya-paused.bin"));
@@ -2102,6 +2103,7 @@ private slots:
         // Retrying the same file after cancellation succeeds.
         QVERIFY2(controller.sendFile(cancelPath, &fileError), qPrintable(fileError));
         QTRY_COMPARE_WITH_TIMEOUT(fileReceivedSpy.count(), receivedBeforePause + 2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.isFileSendActive(), 5000);
 
         // Host -> controller file offer with accept.
         const QString hostFilePath = tempDir.filePath(QStringLiteral("Meera-photo.bin"));
