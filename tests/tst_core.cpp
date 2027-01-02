@@ -3038,7 +3038,18 @@ private slots:
         const QString exportPath = dir.filePath(QStringLiteral("exports/nested/report.txt"));
         QString error;
         QVERIFY(AppLog::exportReport(exportPath, &error));
-        QCOMPARE(readFileBytes(exportPath), report.toUtf8());
+        // buildReport and exportReport stamp the header at their own call times.
+        auto normalizeExportTimestamps = [](const QByteArray &data) {
+            QList<QByteArray> lines = data.split('\n');
+            for (QByteArray &line : lines) {
+                if (line.startsWith("Exported: ")) {
+                    line = "Exported: <timestamp>";
+                }
+            }
+            return lines.join('\n');
+        };
+        QCOMPARE(normalizeExportTimestamps(readFileBytes(exportPath)),
+                 normalizeExportTimestamps(report.toUtf8()));
         QVERIFY(!AppLog::exportReport(QString(), &error));
         QVERIFY(!error.isEmpty());
         QVERIFY(!AppLog::exportReport(dir.filePath(QStringLiteral("exports")), &error));
