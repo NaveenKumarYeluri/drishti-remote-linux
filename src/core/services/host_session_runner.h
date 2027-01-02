@@ -114,6 +114,7 @@ private:
     };
 
     void sendSessionInfo();
+    void refreshDisplaysIfChanged();
     void cancelCapture();
     void stopAudioCapture();
     void onCaptureFinished(quint64 generation, bool ok, CapturedScreen captured);
@@ -145,6 +146,7 @@ private:
     HostOptions m_options;
     QList<DisplayInfo> m_displays;
     int m_displayIndex = 0;
+    qint64 m_lastDisplayRefreshMs = 0;
     int m_quality = 72;
     int m_maxFps = 18;
     double m_scale = 1.0;

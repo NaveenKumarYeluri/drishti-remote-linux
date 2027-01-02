@@ -27,6 +27,7 @@ namespace drishti {
 
 class ControllerService;
 struct ControllerSessionInfo;
+struct DisplayInfo;
 struct HostFileOffer;
 struct VideoFramePacket;
 class ChatPanel;
@@ -67,6 +68,7 @@ private:
     void updateStats();
     void sendPing();
     void selectDisplay(int comboIndex);
+    void updateDisplays(const QList<DisplayInfo> &displays);
     void applyStreamPreset(int comboIndex);
     void copyDiagnostics();
     void showNotice(const QString &text);

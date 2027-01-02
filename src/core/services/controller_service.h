@@ -96,6 +96,7 @@ public:
 signals:
     void connecting();
     void connected(const drishti::ControllerSessionInfo &info);
+    void displaysChanged(const QList<drishti::DisplayInfo> &displays);
     void failed(const QString &code, const QString &message);
     void closed(const QString &reason);
     void videoFrameReceived(const drishti::VideoFramePacket &frame);
@@ -205,6 +206,7 @@ private:
     QTimer *m_outgoingTimer = nullptr;
     QTimer *m_offerTimer = nullptr;
 
+    bool m_sessionInfoReceived = false;
     bool m_supportsClipboard = false;
     QString m_lastClipSignature;
     QList<PendingHostOffer> m_hostOffers;

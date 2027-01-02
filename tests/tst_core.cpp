@@ -81,7 +81,7 @@ namespace {
 
 class FakeScreen : public IScreenCapture {
 public:
-    QList<DisplayInfo> displays() override
+    FakeScreen()
     {
         DisplayInfo d;
         d.index = 0;
@@ -95,8 +95,11 @@ public:
         second.x = 64;
         second.width = 80;
         second.height = 60;
-        return {d, second};
+        m_displays = {d, second};
     }
+
+    QList<DisplayInfo> displays() override { return m_displays; }
+    void setDisplays(const QList<DisplayInfo> &displays) { m_displays = displays; }
     bool capture(const DisplayInfo &display, int jpegQuality, double scale, bool includeCursor,
                  CapturedScreen &out) override
     {
@@ -119,6 +122,9 @@ public:
     std::atomic<int> lastDisplayWidth{0};
     std::atomic<int> lastQuality{0};
     std::atomic<double> lastScale{0.0};
+
+private:
+    QList<DisplayInfo> m_displays;
 };
 
 class FakeInput : public IInputSink {
@@ -1909,6 +1915,98 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(input.releaseAllCalls >= 1, 1000);
         host.stop();
         QVERIFY(!host.isRunning());
+    }
+
+    void displayLayoutChangesReannounceSessionInfoAndResizeFrames()
+    {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const int port = probe.serverPort();
+        probe.close();
+
+        FakeScreen screen;
+        DisplayInfo first;
+        first.index = 0;
+        first.name = QStringLiteral("DP-1");
+        first.width = 320;
+        first.height = 180;
+        first.primary = true;
+        DisplayInfo second;
+        second.index = 1;
+        second.name = QStringLiteral("HDMI-1");
+        second.x = 320;
+        second.width = 400;
+        second.height = 300;
+        screen.setDisplays({first, second});
+
+        HostOptions hostOptions;
+        hostOptions.deviceId = QStringLiteral("864209753");
+        hostOptions.displayName = QStringLiteral("Ananya-PC");
+        hostOptions.directPort = port;
+        hostOptions.listenAddress = QStringLiteral("127.0.0.1");
+        hostOptions.enableRelay = false;
+        hostOptions.enableLanDiscovery = false;
+        hostOptions.enableP2P = false;
+        hostOptions.screen = &screen;
+        hostOptions.receivedFilesDirectory = tempDir.filePath(QStringLiteral("received"));
+        HostService host(hostOptions);
+        connect(&host, &HostService::consentRequested, this, [](ConsentPrompt *prompt) {
+            QTimer::singleShot(5, prompt, &ConsentPrompt::allow);
+        });
+        host.start();
+
+        ControllerOptions controllerOptions;
+        controllerOptions.controllerName = QStringLiteral("Dhruv-Laptop");
+        controllerOptions.enableP2P = false;
+        controllerOptions.receivedFilesDirectory = tempDir.filePath(QStringLiteral("controller-received"));
+        ControllerService controller(controllerOptions);
+        QSignalSpy connectedSpy(&controller, &ControllerService::connected);
+        int displaysChangedCount = 0;
+        QList<DisplayInfo> updatedDisplays;
+        connect(&controller, &ControllerService::displaysChanged, this,
+                [&displaysChangedCount, &updatedDisplays](const QList<DisplayInfo> &displays) {
+                    ++displaysChangedCount;
+                    updatedDisplays = displays;
+                });
+        QList<QPair<int, int>> frameSizes;
+        connect(&controller, &ControllerService::videoFrameReceived, this,
+                [&frameSizes](const VideoFramePacket &frame) {
+                    frameSizes.append(qMakePair(frame.width, frame.height));
+                });
+
+        controller.connectDirect(QStringLiteral("127.0.0.1"), port, host.securityCode(),
+                                 QStringLiteral("code"), false);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.isConnected(), 5000);
+        QCOMPARE(connectedSpy.count(), 1);
+        QCOMPARE(controller.sessionInfo().displays.size(), 2);
+        QCOMPARE(controller.sessionInfo().displays.at(0).width, 320);
+        QCOMPARE(controller.sessionInfo().displays.at(1).width, 400);
+        QTRY_VERIFY_WITH_TIMEOUT(frameSizes.contains(qMakePair(320, 180)), 3000);
+
+        controller.selectDisplay(1);
+        QTRY_VERIFY_WITH_TIMEOUT(frameSizes.contains(qMakePair(400, 300)), 3000);
+
+        DisplayInfo updated;
+        updated.index = 0;
+        updated.name = QStringLiteral("DP-1");
+        updated.width = 640;
+        updated.height = 360;
+        updated.primary = true;
+        screen.setDisplays({updated});
+
+        QTRY_COMPARE_WITH_TIMEOUT(displaysChangedCount, 1, 6000);
+        QCOMPARE(updatedDisplays.size(), 1);
+        QCOMPARE(updatedDisplays.at(0).width, 640);
+        QCOMPARE(updatedDisplays.at(0).height, 360);
+        QCOMPARE(controller.sessionInfo().displays.size(), 1);
+        QCOMPARE(controller.sessionInfo().displays.at(0).width, 640);
+        QCOMPARE(connectedSpy.count(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(frameSizes.contains(qMakePair(640, 360)), 4000);
+
+        controller.disconnectFromHost();
+        host.stop();
     }
 
     void hostRejectsWrongCodeAndViewOnlyNegotiation()

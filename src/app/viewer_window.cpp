@@ -39,6 +39,7 @@
 #include <QPushButton>
 #include <QShortcut>
 #include <QShowEvent>
+#include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QTimer>
 #include <QToolTip>
@@ -214,6 +215,9 @@ ViewerWindow::ViewerWindow(const ControllerSessionInfo &info, ControllerService 
     }
     m_displays->setVisible(info.displays.size() > 1);
     connect(m_displays, &QComboBox::currentIndexChanged, this, &ViewerWindow::selectDisplay);
+    if (m_controller) {
+        connect(m_controller, &ControllerService::displaysChanged, this, &ViewerWindow::updateDisplays);
+    }
     topRow->addWidget(m_displays, 0, Qt::AlignVCenter);
 
     m_presets = new QComboBox(toolbar);
@@ -1043,6 +1047,34 @@ void ViewerWindow::selectDisplay(int comboIndex)
         return;
     }
     m_controller->selectDisplay(m_displays->itemData(comboIndex).toInt());
+}
+
+void ViewerWindow::updateDisplays(const QList<DisplayInfo> &displays)
+{
+    const int selectedIndex = m_displays->currentIndex() >= 0 ? m_displays->currentData().toInt() : -1;
+    const QSignalBlocker blocker(m_displays);
+    m_displays->clear();
+    if (displays.isEmpty()) {
+        m_displays->addItem(tr("Primary display"), 0);
+    } else {
+        for (int i = 0; i < displays.size(); ++i) {
+            const DisplayInfo &display = displays.at(i);
+            const QString name = display.primary ? tr("Primary display") : tr("Display %1").arg(i + 1);
+            const QString text = display.width > 0 && display.height > 0
+                ? QStringLiteral("%1 · %2×%3").arg(name).arg(display.width).arg(display.height)
+                : name;
+            m_displays->addItem(text, i);
+        }
+        int target = 0;
+        for (int i = 0; i < m_displays->count(); ++i) {
+            if (m_displays->itemData(i).toInt() == selectedIndex) {
+                target = i;
+                break;
+            }
+        }
+        m_displays->setCurrentIndex(target);
+    }
+    m_displays->setVisible(displays.size() > 1);
 }
 
 void ViewerWindow::applyStreamPreset(int comboIndex)

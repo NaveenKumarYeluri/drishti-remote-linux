@@ -10,6 +10,7 @@
 #include "core/transport/tcp_transport.h"
 
 #include <QCryptographicHash>
+#include <algorithm>
 #include <cmath>
 #include <QDateTime>
 #include <QDir>
@@ -69,6 +70,38 @@ QString uniqueFinalPath(const QString &directory, const QString &rawName)
         }
     }
     return dir.filePath(QStringLiteral("%1-%2").arg(guidKey(newGuid()).left(8), name));
+}
+
+QList<DisplayInfo> normalizeDisplays(const QList<DisplayInfo> &raw)
+{
+    QList<DisplayInfo> displays;
+    for (const DisplayInfo &display : raw) {
+        if (display.width > 0 && display.height > 0) {
+            displays.append(display);
+        }
+    }
+    if (displays.isEmpty()) {
+        DisplayInfo fallback;
+        fallback.index = 0;
+        fallback.name = QStringLiteral("DISPLAY1");
+        fallback.width = 1920;
+        fallback.height = 1080;
+        fallback.primary = true;
+        displays.append(fallback);
+    }
+    std::stable_sort(displays.begin(), displays.end(), [](const DisplayInfo &a, const DisplayInfo &b) {
+        if (a.primary != b.primary) {
+            return a.primary && !b.primary;
+        }
+        if (a.x != b.x) {
+            return a.x < b.x;
+        }
+        return a.y < b.y;
+    });
+    for (int i = 0; i < displays.size(); ++i) {
+        displays[i].index = i;
+    }
+    return displays;
 }
 
 } // namespace
@@ -231,6 +264,7 @@ void ControllerService::onHandshakeFinished(const ControllerHandshakeResult &res
     m_info.authMode = m_requestedAuthMode;
     m_info.transportKind = m_session->transportKind();
     m_state = State::Connected;
+    m_sessionInfoReceived = false;
     m_supportsClipboard = false;
     connect(m_session.get(), &SecureSession::packetReceived, this, &ControllerService::onSessionPacket);
     connect(m_session.get(), &SecureSession::closed, this, &ControllerService::onSessionClosed);
@@ -241,6 +275,7 @@ void ControllerService::onHandshakeFinished(const ControllerHandshakeResult &res
 
 void ControllerService::cleanupTransport()
 {
+    m_sessionInfoReceived = false;
     if (m_clipboardTimer) {
         m_clipboardTimer->stop();
     }
@@ -372,10 +407,17 @@ void ControllerService::handleControl(const ControlMessage &message)
 {
     const QString &type = message.type;
     if (type == QLatin1String(ControlTypes::kSessionInfo)) {
+        if (m_sessionInfoReceived) {
+            const QList<DisplayInfo> displays = normalizeDisplays(message.displays);
+            m_info.displays = displays;
+            emit displaysChanged(displays);
+            return;
+        }
+        m_sessionInfoReceived = true;
         m_info.hostName = message.hostName;
         m_info.platform = message.platform;
         m_info.version = message.version;
-        m_info.displays = message.displays;
+        m_info.displays = normalizeDisplays(message.displays);
         m_info.viewOnly = message.viewOnly || m_requestedViewOnly;
         m_info.supportsClipboard = message.supportsClipboard;
         m_info.supportsFileTransfer = message.supportsFileTransfer;

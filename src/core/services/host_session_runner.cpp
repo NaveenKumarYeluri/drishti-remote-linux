@@ -36,6 +36,33 @@ QString filesSignature(const QStringList &files)
     return QStringLiteral("f:") + sha256Hex(files.join(QLatin1Char('\n')).toUtf8());
 }
 
+DisplayInfo fallbackDisplay()
+{
+    DisplayInfo display;
+    display.index = 0;
+    display.name = QStringLiteral("DISPLAY1");
+    display.width = 1920;
+    display.height = 1080;
+    display.primary = true;
+    return display;
+}
+
+bool displaysEqual(const QList<DisplayInfo> &first, const QList<DisplayInfo> &second)
+{
+    if (first.size() != second.size()) {
+        return false;
+    }
+    for (int i = 0; i < first.size(); ++i) {
+        const DisplayInfo &a = first.at(i);
+        const DisplayInfo &b = second.at(i);
+        if (a.index != b.index || a.name != b.name || a.x != b.x || a.y != b.y || a.width != b.width
+            || a.height != b.height || a.primary != b.primary) {
+            return false;
+        }
+    }
+    return true;
+}
+
 QString uniqueFinalPath(const QString &directory, const QString &rawName)
 {
     QString name = FileTransferRules::sanitizeFileName(rawName);
@@ -158,16 +185,25 @@ void HostSessionRunner::start()
     if (m_closed || !m_session) {
         return;
     }
-    m_displays = m_options.screen ? m_options.screen->displays() : QList<DisplayInfo>();
-    if (!m_displays.isEmpty()) {
-        m_displayIndex = 0;
-        for (int i = 0; i < m_displays.size(); ++i) {
-            if (m_displays.at(i).primary) {
-                m_displayIndex = i;
-                break;
-            }
+    m_displays = QList<DisplayInfo>();
+    if (m_options.screen) {
+        try {
+            m_displays = m_options.screen->displays();
+        } catch (...) {
+            m_displays = QList<DisplayInfo>();
         }
     }
+    if (m_displays.isEmpty()) {
+        m_displays.append(fallbackDisplay());
+    }
+    m_displayIndex = 0;
+    for (int i = 0; i < m_displays.size(); ++i) {
+        if (m_displays.at(i).primary) {
+            m_displayIndex = i;
+            break;
+        }
+    }
+    m_lastDisplayRefreshMs = QDateTime::currentMSecsSinceEpoch();
     m_supportsClipboard = m_options.clipboard != nullptr;
     m_supportsFileTransfer = true;
 
@@ -233,6 +269,27 @@ void HostSessionRunner::sendSessionInfo()
     m_session->sendControl(info);
 }
 
+void HostSessionRunner::refreshDisplaysIfChanged()
+{
+    if (!m_options.screen) {
+        return;
+    }
+    QList<DisplayInfo> latest;
+    try {
+        latest = m_options.screen->displays();
+    } catch (...) {
+        return;
+    }
+    if (latest.isEmpty() || displaysEqual(m_displays, latest)) {
+        return;
+    }
+    m_displays = latest;
+    m_displayIndex = qBound(0, m_displayIndex, m_displays.size() - 1);
+    m_hasLastFrame = false;
+    ++m_captureGeneration;
+    sendSessionInfo();
+}
+
 void HostSessionRunner::cancelCapture()
 {
     ++m_captureGeneration;
@@ -257,8 +314,16 @@ void HostSessionRunner::stopAudioCapture()
 
 void HostSessionRunner::onVideoTick()
 {
-    if (m_closed || m_paused || m_captureInFlight || !m_session || m_session->isClosed() || !m_options.screen
-        || m_displays.isEmpty() || m_displayIndex < 0 || m_displayIndex >= m_displays.size()) {
+    if (m_closed || !m_session || m_session->isClosed() || !m_options.screen) {
+        return;
+    }
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (nowMs - m_lastDisplayRefreshMs >= 2000) {
+        m_lastDisplayRefreshMs = nowMs;
+        refreshDisplaysIfChanged();
+    }
+    if (m_paused || m_captureInFlight || m_displays.isEmpty() || m_displayIndex < 0
+        || m_displayIndex >= m_displays.size()) {
         return;
     }
     const DisplayInfo display = m_displays.at(m_displayIndex);
