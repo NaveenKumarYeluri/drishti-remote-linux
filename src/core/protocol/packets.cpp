@@ -1,5 +1,6 @@
 #include "core/protocol/packets.h"
 
+#include "core/protocol/audio_adpcm_codec.h"
 #include "core/protocol/rules.h"
 
 #include <QJsonDocument>
@@ -57,6 +58,7 @@ QByteArray ControlMessage::serialize() const
     if (supportsClipboard) { obj[QStringLiteral("supportsClipboard")] = supportsClipboard; }
     if (supportsFileTransfer) { obj[QStringLiteral("supportsFileTransfer")] = supportsFileTransfer; }
     if (supportsAudio) { obj[QStringLiteral("supportsAudio")] = supportsAudio; }
+    if (!audioCodec.isEmpty()) { obj[QStringLiteral("audioCodec")] = audioCodec; }
     if (protocolVersion > 0) { obj[QStringLiteral("protocolVersion")] = protocolVersion; }
     if (display > 0 || maxFps > 0 || quality > 0 || scale > 0.0) {
         if (display > 0) { obj[QStringLiteral("display")] = display; }
@@ -145,6 +147,7 @@ ControlMessage ControlMessage::deserialize(const QByteArray &utf8)
     msg.supportsClipboard = obj.value(QStringLiteral("supportsClipboard")).toBool();
     msg.supportsFileTransfer = obj.value(QStringLiteral("supportsFileTransfer")).toBool();
     msg.supportsAudio = obj.value(QStringLiteral("supportsAudio")).toBool();
+    msg.audioCodec = jsonString(obj, QStringLiteral("audioCodec"));
     msg.protocolVersion = obj.value(QStringLiteral("protocolVersion")).toInt();
     msg.display = obj.value(QStringLiteral("display")).toInt();
     msg.maxFps = obj.value(QStringLiteral("maxFps")).toInt();
@@ -312,6 +315,15 @@ SessionPacket SessionPacket::decode(const QByteArray &plaintext)
         p.audioData = payload;
         return p;
     }
+    case PacketKind::AudioAdpcm: {
+        if (!AudioAdpcmCodec::isValidEncodedChunk(payload)) {
+            return {};
+        }
+        SessionPacket p;
+        p.type = Type::AudioAdpcm;
+        p.audioAdpcmData = payload;
+        return p;
+    }
     case PacketKind::VideoFrame: {
         VideoFramePacket frame;
         if (!VideoFramePacket::decode(payload, frame)) { return {}; }
@@ -369,6 +381,17 @@ QByteArray SessionPacketCodec::encodeAudio(const QByteArray &pcm)
     QByteArray out(1 + pcm.size(), '\0');
     out[0] = static_cast<char>(PacketKind::Audio);
     std::memcpy(out.data() + 1, pcm.constData(), pcm.size());
+    return out;
+}
+
+QByteArray SessionPacketCodec::encodeAudioAdpcm(const QByteArray &adpcm)
+{
+    if (!AudioAdpcmCodec::isValidEncodedChunk(adpcm)) {
+        return {};
+    }
+    QByteArray out(1 + adpcm.size(), '\0');
+    out[0] = static_cast<char>(PacketKind::AudioAdpcm);
+    std::memcpy(out.data() + 1, adpcm.constData(), adpcm.size());
     return out;
 }
 

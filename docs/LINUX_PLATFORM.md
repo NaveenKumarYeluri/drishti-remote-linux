@@ -74,7 +74,7 @@ Limitations: some desktops only expose clipboard contents while an application i
 
 - Uses libpulse (`pa_simple_new` with `PA_STREAM_RECORD`), targeting the default sink's **monitor** source (`<default-sink>.monitor`, discovered via `pa_context_get_server_info`/`pactl get-default-sink` fallback). PipeWire's PulseAudio compatibility layer (`pipewire-pulse`) implements the same API, so it works on both PulseAudio and PipeWire desktops.
 - Requests 48 kHz, signed 16-bit little-endian, 2 channels from libpulse and reads 3840-byte (`AudioRules::kChunkBytes`, 20 ms) chunks on a worker thread. The audio server resamples if the device runs at another rate; `AudioPcmConverter` is available for backends that need conversion in-process.
-- Emits one callback per chunk on the capture thread. A capture failure (no server, no monitor, permission denied, timeout) sets `lastError`, returns false from `tryStart`, and the session continues without advertising audio.
+- Emits one callback per chunk on the capture thread. A capture failure (no server, no monitor, permission denied, timeout) sets `lastError`, returns false from `tryStart`, and the session continues without advertising audio. Capture always produces PCM; `HostSessionRunner` negotiates IMA ADPCM per controller (packet kind 7) with legacy PCM fallback, and the controller decodes it back to PCM before playback.
 - `stop()` signals the read loop to exit and joins the worker; normal teardown completes within one 20 ms read. The host calls it when the session ends and releases the capture object.
 
 ### Playback (`LinuxAudioPlayback`)

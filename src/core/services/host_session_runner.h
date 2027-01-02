@@ -26,6 +26,7 @@ struct HostSessionContext {
     TransportKind transportKind = TransportKind::DirectTcp;
     bool isUnattended = false;
     bool viewOnly = false;
+    bool controllerSupportsAdpcmAudio = false;
 };
 
 /// Runs one accepted host session: sends session_info, streams screen frames, injects remote

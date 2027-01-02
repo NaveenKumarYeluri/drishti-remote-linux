@@ -30,6 +30,7 @@ struct AuthContext {
     TransportKind transportKind = TransportKind::DirectTcp;
     bool isUnattended = false;
     bool viewOnly = false;
+    bool controllerSupportsAdpcmAudio = false;
 };
 
 struct HostHandshakeResult {
@@ -41,6 +42,7 @@ struct HostHandshakeResult {
     QString controllerName = QStringLiteral("Controller");
     bool isUnattended = false;
     bool viewOnly = false;
+    bool controllerSupportsAdpcmAudio = false;
 };
 
 struct ControllerHandshakeResult {
@@ -89,6 +91,7 @@ public:
                                                  bool viewOnly = false,
                                                  int handshakeTimeoutMs = kDefaultHandshakeTimeoutMs,
                                                  int approvalTimeoutMs = kDefaultApprovalTimeoutMs,
+                                                 bool supportsAdpcmAudio = true,
                                                  QObject *parent = nullptr);
 
 signals:
@@ -116,7 +119,7 @@ private:
 
     void startHost(const HostAuthOptions &options, ApproveCallback approve, int approvalTimeoutMs);
     void startController(const QString &secret, const QString &authMode, const QString &controllerName,
-                         bool viewOnly, int approvalTimeoutMs);
+                         bool viewOnly, bool supportsAdpcmAudio, int approvalTimeoutMs);
 
     void handleHostText(const QByteArray &utf8);
     void handleControllerText(const QByteArray &utf8);
@@ -149,6 +152,7 @@ private:
     QString m_authMode;
     QString m_controllerName;
     bool m_requestedViewOnly = false;
+    bool m_supportsAdpcmAudio = true;
     std::unique_ptr<SrpClientSession> m_clientSrp;
     std::shared_ptr<SecureSession> m_session;
 };

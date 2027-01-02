@@ -1,6 +1,7 @@
 #include "core/services/controller_service.h"
 
 #include "core/platform/abstractions.h"
+#include "core/protocol/audio_adpcm_codec.h"
 #include "core/protocol/guid.h"
 #include "core/protocol/rules.h"
 #include "core/session/handshake.h"
@@ -206,7 +207,7 @@ void ControllerService::beginHandshake(Transport *transport, const QString &secr
     QPointer<ControllerService> self(this);
     SessionHandshake *handshake = SessionHandshake::connectAsController(
         transport, secret, authMode, name, viewOnly, SessionHandshake::kDefaultHandshakeTimeoutMs,
-        m_options.approvalTimeoutMs, this);
+        m_options.approvalTimeoutMs, m_options.enableAudioAdpcm, this);
     connect(handshake, &SessionHandshake::controllerFinished, this,
             [self](const ControllerHandshakeResult &result) {
                 if (self && self->m_state == State::AwaitingHandshake) {
@@ -337,6 +338,14 @@ void ControllerService::onSessionPacket(const SessionPacket &packet)
             emit audioReceived(packet.audioData);
         }
         break;
+    case SessionPacket::Type::AudioAdpcm:
+        if (m_info.supportsAudio && m_info.supportsAdpcmAudio()) {
+            QByteArray pcm;
+            if (AudioAdpcmCodec::decodeChunk(packet.audioAdpcmData, pcm)) {
+                emit audioReceived(pcm);
+            }
+        }
+        break;
     case SessionPacket::Type::ClipboardText:
         if (m_info.supportsClipboard && !m_info.viewOnly) {
             applyRemoteText(packet.clipboardText);
@@ -371,6 +380,10 @@ void ControllerService::handleControl(const ControlMessage &message)
         m_info.supportsClipboard = message.supportsClipboard;
         m_info.supportsFileTransfer = message.supportsFileTransfer;
         m_info.supportsAudio = message.supportsAudio;
+        m_info.audioCodec = message.supportsAudio
+                && message.audioCodec.compare(QLatin1String(AudioAdpcmCodec::kCodecAdpcm), Qt::CaseInsensitive) == 0
+            ? QString::fromLatin1(AudioAdpcmCodec::kCodecAdpcm)
+            : QString::fromLatin1(AudioAdpcmCodec::kCodecPcm);
         m_supportsClipboard = message.supportsClipboard;
         if (!m_info.viewOnly && m_supportsClipboard && m_options.clipboard) {
             snapshotLocalClipboard();

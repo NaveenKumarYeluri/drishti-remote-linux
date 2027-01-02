@@ -143,6 +143,7 @@ struct ControllerOptions {
     int jpegQuality = 72;
     int maxFps = 18;
     double scale = 1.0;
+    bool enableAudioAdpcm = true;
     QString receivedFilesDirectory;
     IInputSink *input = nullptr;
     IClipboardAccess *clipboard = nullptr;

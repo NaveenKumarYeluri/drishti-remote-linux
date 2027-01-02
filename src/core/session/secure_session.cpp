@@ -1,5 +1,6 @@
 #include "core/session/secure_session.h"
 
+#include "core/protocol/audio_adpcm_codec.h"
 #include "core/protocol/rules.h"
 
 #include <QPointer>
@@ -75,6 +76,14 @@ bool SecureSession::sendAudio(const QByteArray &pcm)
         return false;
     }
     return sendPlaintext(SessionPacketCodec::encodeAudio(pcm));
+}
+
+bool SecureSession::sendAudioAdpcm(const QByteArray &adpcm)
+{
+    if (!AudioAdpcmCodec::isValidEncodedChunk(adpcm)) {
+        return false;
+    }
+    return sendPlaintext(SessionPacketCodec::encodeAudioAdpcm(adpcm));
 }
 
 void SecureSession::onFrameReceived(const TransportFrame &frame)

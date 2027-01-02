@@ -133,10 +133,12 @@ SessionHandshake *SessionHandshake::acceptAsHost(Transport *transport, const Hos
 SessionHandshake *SessionHandshake::connectAsController(Transport *transport, const QString &secret,
                                                         const QString &authMode, const QString &controllerName,
                                                         bool viewOnly, int handshakeTimeoutMs,
-                                                        int approvalTimeoutMs, QObject *parent)
+                                                        int approvalTimeoutMs, bool supportsAdpcmAudio,
+                                                        QObject *parent)
 {
     auto *handshake = new SessionHandshake(Role::Controller, transport, handshakeTimeoutMs, parent);
-    handshake->startController(secret, authMode, controllerName, viewOnly, approvalTimeoutMs);
+    handshake->startController(secret, authMode, controllerName, viewOnly, supportsAdpcmAudio,
+                               approvalTimeoutMs);
     return handshake;
 }
 
@@ -154,12 +156,14 @@ void SessionHandshake::startHost(const HostAuthOptions &options, ApproveCallback
 }
 
 void SessionHandshake::startController(const QString &secret, const QString &authMode,
-                                       const QString &controllerName, bool viewOnly, int approvalTimeoutMs)
+                                       const QString &controllerName, bool viewOnly, bool supportsAdpcmAudio,
+                                       int approvalTimeoutMs)
 {
     m_approvalTimeoutMs = approvalTimeoutMs;
     m_authMode = authMode;
     m_controllerName = sanitizeName(controllerName);
     m_requestedViewOnly = viewOnly;
+    m_supportsAdpcmAudio = supportsAdpcmAudio;
     m_secret = authMode == QLatin1String(ControlTypes::kAuthCode) ? OneTimeCode::normalize(secret) : secret;
 
     if (m_authMode != QLatin1String(ControlTypes::kAuthCode)
@@ -190,6 +194,9 @@ void SessionHandshake::startController(const QString &secret, const QString &aut
         hello[QStringLiteral("auth")] = m_authMode;
         hello[QStringLiteral("name")] = m_controllerName;
         hello[QStringLiteral("viewOnly")] = m_requestedViewOnly;
+        if (m_supportsAdpcmAudio) {
+            hello[QStringLiteral("supportsAdpcmAudio")] = true;
+        }
         QJsonArray supportedKdfs;
         for (const QString &kdf : Srp::supportedKdfs()) {
             supportedKdfs.append(kdf);
@@ -252,6 +259,7 @@ void SessionHandshake::handleHostText(const QByteArray &utf8)
         }
         const QString controllerName = sanitizeName(obj.value(QStringLiteral("name")).toString());
         const bool requestedViewOnly = obj.value(QStringLiteral("viewOnly")).toBool(false);
+        const bool supportsAdpcmAudio = obj.value(QStringLiteral("supportsAdpcmAudio")).toBool(false);
         const QStringList supportedKdfs = parseSupportedKdfs(obj.value(QStringLiteral("supportedKdfs")));
         const QString auth = obj.value(QStringLiteral("auth")).toString();
         if (auth != QLatin1String(ControlTypes::kAuthCode)
@@ -264,7 +272,8 @@ void SessionHandshake::handleHostText(const QByteArray &utf8)
 
         const bool isUnattended = auth == QLatin1String(ControlTypes::kAuthPassword);
         m_context = AuthContext {controllerName, auth, m_transport ? m_transport->kind() : TransportKind::DirectTcp,
-                                 isUnattended, requestedViewOnly || m_options.forceViewOnly};
+                                 isUnattended, requestedViewOnly || m_options.forceViewOnly,
+                                 supportsAdpcmAudio};
 
         SrpVerifier verifier;
         if (isUnattended) {
@@ -360,6 +369,7 @@ void SessionHandshake::handleHostText(const QByteArray &utf8)
             result.controllerName = m_context.controllerName;
             result.isUnattended = true;
             result.viewOnly = m_context.viewOnly;
+            result.controllerSupportsAdpcmAudio = m_context.controllerSupportsAdpcmAudio;
             finishHost(result);
             return;
         }
@@ -387,6 +397,7 @@ void SessionHandshake::handleHostText(const QByteArray &utf8)
                 result.controllerName = self->m_context.controllerName;
                 result.isUnattended = false;
                 result.viewOnly = self->m_context.viewOnly;
+                result.controllerSupportsAdpcmAudio = self->m_context.controllerSupportsAdpcmAudio;
                 self->finishHost(result);
             } else {
                 const QString code = QString::fromLatin1(HandshakeErrors::kRejected);

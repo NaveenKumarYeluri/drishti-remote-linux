@@ -25,6 +25,7 @@
 #include "core/net/lan_discovery.h"
 #include "core/platform/abstractions.h"
 #include "core/platform/audio_pcm_converter.h"
+#include "core/protocol/audio_adpcm_codec.h"
 #include "core/protocol/guid.h"
 #include "core/protocol/packets.h"
 #include "core/protocol/rules.h"
@@ -45,6 +46,7 @@
 #include "core/transport/udp_transport.h"
 
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <memory>
 
@@ -748,10 +750,13 @@ private slots:
         options.allowAttended = true;
         options.oneTimeCodeProvider = []() { return QStringLiteral("ABCD2345"); };
         bool approved = false;
+        bool contextSupportsAdpcm = false;
         SessionHandshake *host = SessionHandshake::acceptAsHost(
-            a, options, [&approved](const AuthContext &ctx, std::function<void(bool)> decision) {
+            a, options, [&approved, &contextSupportsAdpcm](const AuthContext &ctx,
+                                                           std::function<void(bool)> decision) {
                 QCOMPARE(ctx.authMode, QStringLiteral("code"));
                 QCOMPARE(ctx.controllerName, QStringLiteral("Aarav-Laptop"));
+                contextSupportsAdpcm = ctx.controllerSupportsAdpcmAudio;
                 approved = true;
                 decision(true);
             });
@@ -767,9 +772,11 @@ private slots:
         QTRY_VERIFY(hostResult.success);
         QTRY_VERIFY(controllerResult.success);
         QVERIFY(approved);
+        QVERIFY(contextSupportsAdpcm);
         QVERIFY(hostResult.session);
         QVERIFY(controllerResult.session);
         QVERIFY(controllerResult.viewOnly);
+        QVERIFY(hostResult.controllerSupportsAdpcmAudio);
         QCOMPARE(hostResult.controllerName, QStringLiteral("Aarav-Laptop"));
 
         QSignalSpy hostPackets(hostResult.session.get(), &SecureSession::packetReceived);
@@ -989,6 +996,7 @@ private slots:
             QTRY_VERIFY(!peerFrames.isEmpty());
             const auto helloFrame = qvariant_cast<TransportFrame>(peerFrames.at(0).at(0));
             const QJsonObject hello = QJsonDocument::fromJson(helloFrame.text.toUtf8()).object();
+            QCOMPARE(hello.value(QStringLiteral("supportsAdpcmAudio")).toBool(), true);
             const QJsonArray supportedKdfs = hello.value(QStringLiteral("supportedKdfs")).toArray();
             QStringList kdfs;
             for (const QJsonValue &value : supportedKdfs) {
@@ -1009,6 +1017,40 @@ private slots:
             delete a;
             delete b;
         }
+    }
+
+    void handshakeAdpcmSupportNegotiation()
+    {
+        // Controllers can disable ADPCM advertisement for legacy-compatibility testing.
+        MemoryTransport *a = nullptr;
+        MemoryTransport *b = nullptr;
+        MemoryTransport::createPair(a, b);
+        HostAuthOptions options;
+        options.oneTimeCodeProvider = []() { return QStringLiteral("ABCD2345"); };
+        bool approved = false;
+        bool contextSupportsAdpcm = true;
+        SessionHandshake *host = SessionHandshake::acceptAsHost(
+            a, options, [&approved, &contextSupportsAdpcm](const AuthContext &ctx,
+                                                           std::function<void(bool)> decision) {
+                contextSupportsAdpcm = ctx.controllerSupportsAdpcmAudio;
+                approved = true;
+                decision(true);
+            });
+        auto *controller = SessionHandshake::connectAsController(
+            b, QStringLiteral("ABCD-2345"), QStringLiteral("code"), QStringLiteral("Chitra"), false,
+            SessionHandshake::kDefaultHandshakeTimeoutMs, SessionHandshake::kDefaultApprovalTimeoutMs, false);
+        HostHandshakeResult hostResult;
+        ControllerHandshakeResult controllerResult;
+        connect(host, &SessionHandshake::hostFinished, this,
+                [&hostResult](const HostHandshakeResult &r) { hostResult = r; });
+        connect(controller, &SessionHandshake::controllerFinished, this,
+                [&controllerResult](const ControllerHandshakeResult &r) { controllerResult = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(hostResult.success && controllerResult.success, 5000);
+        QVERIFY(approved);
+        QVERIFY(!contextSupportsAdpcm);
+        QVERIFY(!hostResult.controllerSupportsAdpcmAudio);
+        delete a;
+        delete b;
     }
 
     void lanDiscoveryLoopback()
@@ -2822,22 +2864,59 @@ private slots:
                                  QStringLiteral("code"), false);
         QTRY_VERIFY_WITH_TIMEOUT(controller.isConnected(), 5000);
         QVERIFY(controller.sessionInfo().supportsAudio);
+        QVERIFY(controller.sessionInfo().supportsAdpcmAudio());
+        QCOMPARE(controller.sessionInfo().audioCodec, QStringLiteral("adpcm"));
         QCOMPARE(audioState->created, 1);
         QCOMPARE(audioState->starts, 1);
         QVERIFY(audioState->alive);
 
-        // A valid captured chunk is forwarded and delivered as audioReceived.
-        const QByteArray pcm(AudioRules::kChunkBytes, '\x2a');
+        // A captured chunk is sent compressed and delivered as decoded PCM.
+        const double pi = std::acos(-1.0);
+        QByteArray source(AudioRules::kChunkBytes, '\0');
+        for (int frame = 0; frame < AudioRules::kChunkBytes / AudioRules::kFrameBytes; ++frame) {
+            const auto left = static_cast<qint16>(std::lround(10000.0 * std::sin(2.0 * pi * frame / 40.0)));
+            const auto right = static_cast<qint16>(std::lround(7000.0 * std::cos(2.0 * pi * frame / 55.0)));
+            const int offset = frame * AudioRules::kFrameBytes;
+            source[offset] = static_cast<char>(static_cast<quint16>(left) & 0xFF);
+            source[offset + 1] = static_cast<char>((static_cast<quint16>(left) >> 8) & 0xFF);
+            source[offset + 2] = static_cast<char>(static_cast<quint16>(right) & 0xFF);
+            source[offset + 3] = static_cast<char>((static_cast<quint16>(right) >> 8) & 0xFF);
+        }
+        QByteArray expectedPcm;
+        QVERIFY(AudioAdpcmCodec::decodeChunk(AudioAdpcmCodec::encodeChunk(source), expectedPcm));
+        QVERIFY(!expectedPcm.isEmpty());
+        QVERIFY(expectedPcm != source);
         QVERIFY(static_cast<bool>(audioState->callback));
-        audioState->callback(pcm);
+        audioState->callback(source);
         QTRY_COMPARE_WITH_TIMEOUT(audioSpy.count(), 1, 2000);
-        QCOMPARE(audioSpy.at(0).at(0).toByteArray(), pcm);
+        QCOMPARE(audioSpy.at(0).at(0).toByteArray(), expectedPcm);
 
         // Capture is stopped and released when the session ends.
         controller.disconnectFromHost();
         QTRY_VERIFY_WITH_TIMEOUT(audioState->destroyed >= 1, 2000);
         QVERIFY(audioState->stops >= 1);
         QVERIFY(!audioState->alive);
+
+        // A controller that does not advertise ADPCM keeps receiving legacy PCM packets.
+        ControllerOptions pcmOptions = controllerOptions;
+        pcmOptions.controllerName = QStringLiteral("Kabir-Laptop");
+        pcmOptions.enableAudioAdpcm = false;
+        ControllerService pcmController(pcmOptions);
+        QSignalSpy pcmSpy(&pcmController, &ControllerService::audioReceived);
+        pcmController.connectDirect(QStringLiteral("127.0.0.1"), port, host.securityCode(),
+                                    QStringLiteral("code"), false);
+        QTRY_VERIFY_WITH_TIMEOUT(pcmController.isConnected(), 5000);
+        QVERIFY(pcmController.sessionInfo().supportsAudio);
+        QVERIFY(!pcmController.sessionInfo().supportsAdpcmAudio());
+        QCOMPARE(pcmController.sessionInfo().audioCodec, QStringLiteral("pcm"));
+        QTRY_VERIFY_WITH_TIMEOUT(audioState->alive, 2000);
+        const QByteArray pcm(AudioRules::kChunkBytes, '\x2a');
+        QVERIFY(static_cast<bool>(audioState->callback));
+        audioState->callback(pcm);
+        QTRY_COMPARE_WITH_TIMEOUT(pcmSpy.count(), 1, 2000);
+        QCOMPARE(pcmSpy.at(0).at(0).toByteArray(), pcm);
+        pcmController.disconnectFromHost();
+        QTRY_VERIFY_WITH_TIMEOUT(!audioState->alive, 2000);
         host.stop();
 
         // A capture that fails to start leaves supportsAudio false and is released immediately.
@@ -2872,6 +2951,7 @@ private slots:
         failedController.disconnectFromHost();
         failedHost.stop();
     }
+
     void logWriterRotationSanitizationAndReport()
     {
         QTemporaryDir dir;

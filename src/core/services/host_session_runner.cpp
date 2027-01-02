@@ -1,6 +1,7 @@
 #include "core/services/host_session_runner.h"
 
 #include "core/platform/abstractions.h"
+#include "core/protocol/audio_adpcm_codec.h"
 #include "core/protocol/guid.h"
 #include "core/protocol/rules.h"
 
@@ -224,6 +225,9 @@ void HostSessionRunner::sendSessionInfo()
     info.supportsClipboard = !m_context.viewOnly && m_supportsClipboard;
     info.supportsFileTransfer = !m_context.viewOnly && m_supportsFileTransfer;
     info.supportsAudio = m_supportsAudio;
+    if (m_supportsAudio && m_context.controllerSupportsAdpcmAudio) {
+        info.audioCodec = QString::fromLatin1(AudioAdpcmCodec::kCodecAdpcm);
+    }
     info.viewOnly = m_context.viewOnly;
     info.protocolVersion = 1;
     m_session->sendControl(info);
@@ -1264,7 +1268,14 @@ void HostSessionRunner::onAudioTick()
     if (chunk.isEmpty()) {
         return;
     }
-    m_session->sendAudio(chunk);
+    if (m_context.controllerSupportsAdpcmAudio) {
+        const QByteArray adpcm = AudioAdpcmCodec::encodeChunk(chunk);
+        if (!adpcm.isEmpty()) {
+            m_session->sendAudioAdpcm(adpcm);
+        }
+    } else {
+        m_session->sendAudio(chunk);
+    }
 }
 
 } // namespace drishti

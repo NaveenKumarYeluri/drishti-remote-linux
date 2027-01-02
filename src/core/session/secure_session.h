@@ -29,6 +29,7 @@ public:
     bool sendClipboardImage(const QByteArray &png);
     bool sendFileChunk(const FileChunkPacket &chunk);
     bool sendAudio(const QByteArray &pcm);
+    bool sendAudioAdpcm(const QByteArray &adpcm);
     bool sendPlaintext(const QByteArray &plaintext);
 
     /// Best-effort graceful close: sends an encrypted disconnect notice, then closes the transport.

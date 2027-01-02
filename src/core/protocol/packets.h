@@ -14,6 +14,7 @@ enum class PacketKind : quint8 {
     FileChunk = 4,
     ClipboardImage = 5,
     Audio = 6,
+    AudioAdpcm = 7,
 };
 
 /// Well-known values for ControlMessage::type.
@@ -100,6 +101,7 @@ struct ControlMessage {
     bool supportsClipboard = false;
     bool supportsFileTransfer = false;
     bool supportsAudio = false;
+    QString audioCodec;
     int protocolVersion = 0;
 
     // display + stream control
@@ -179,7 +181,7 @@ struct FileChunkPacket {
 
 /// All session packet kinds as a variant-like union.
 struct SessionPacket {
-    enum class Type { Video, Control, ClipboardText, ClipboardImage, Audio, FileChunk, Invalid };
+    enum class Type { Video, Control, ClipboardText, ClipboardImage, Audio, AudioAdpcm, FileChunk, Invalid };
 
     Type type = Type::Invalid;
     VideoFramePacket videoFrame;
@@ -187,6 +189,7 @@ struct SessionPacket {
     QString clipboardText;
     QByteArray clipboardImage;
     QByteArray audioData;
+    QByteArray audioAdpcmData;
     FileChunkPacket fileChunk;
 
     static SessionPacket decode(const QByteArray &plaintext);
@@ -201,6 +204,7 @@ public:
     static QByteArray encodeClipboard(const QString &text);
     static QByteArray encodeClipboardImage(const QByteArray &png);
     static QByteArray encodeAudio(const QByteArray &pcm);
+    static QByteArray encodeAudioAdpcm(const QByteArray &adpcm);
     static QByteArray encode(const VideoFramePacket &frame);
     static QByteArray encode(const FileChunkPacket &chunk);
 };

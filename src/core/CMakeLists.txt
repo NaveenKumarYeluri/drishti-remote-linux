@@ -2,6 +2,7 @@ add_library(drishti_core STATIC
     crypto/one_time_code.cpp crypto/one_time_code.h
     crypto/secure_channel.cpp crypto/secure_channel.h
     crypto/srp.cpp crypto/srp.h
+    protocol/audio_adpcm_codec.cpp protocol/audio_adpcm_codec.h
     protocol/guid.cpp protocol/guid.h
     protocol/packets.cpp protocol/packets.h
     protocol/rules.cpp protocol/rules.h

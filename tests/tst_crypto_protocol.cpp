@@ -1,6 +1,7 @@
 #include "core/crypto/one_time_code.h"
 #include "core/crypto/secure_channel.h"
 #include "core/crypto/srp.h"
+#include "core/protocol/audio_adpcm_codec.h"
 #include "core/protocol/guid.h"
 #include "core/protocol/packets.h"
 #include "core/protocol/rules.h"
@@ -10,6 +11,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <cmath>
 #include <stdexcept>
 
 using namespace drishti;
@@ -184,7 +186,8 @@ private slots:
         msg.version = QStringLiteral("0.1.0");
         msg.viewOnly = true;
         msg.supportsClipboard = true;
-        msg.supportsAudio = false;
+        msg.supportsAudio = true;
+        msg.audioCodec = QStringLiteral("adpcm");
         msg.protocolVersion = 1;
         DisplayInfo display;
         display.index = 0;
@@ -199,6 +202,7 @@ private slots:
         QCOMPARE(obj.value(QStringLiteral("hostName")).toString(), QStringLiteral("Meera-PC"));
         QCOMPARE(obj.value(QStringLiteral("viewOnly")).toBool(), true);
         QCOMPARE(obj.value(QStringLiteral("displays")).toArray().size(), 1);
+        QCOMPARE(obj.value(QStringLiteral("audioCodec")).toString(), QStringLiteral("adpcm"));
 
         const ControlMessage decoded = ControlMessage::deserialize(json);
         QCOMPARE(decoded.type, msg.type);
@@ -206,6 +210,13 @@ private slots:
         QCOMPARE(decoded.viewOnly, true);
         QCOMPARE(decoded.displays.size(), 1);
         QCOMPARE(decoded.displays.first().width, 1920);
+        QCOMPARE(decoded.audioCodec, QStringLiteral("adpcm"));
+
+        // A legacy session_info without audioCodec leaves the field empty.
+        const ControlMessage legacy = ControlMessage::deserialize(QByteArrayLiteral(
+            R"({"type":"session_info","hostName":"Old PC","supportsAudio":true})"));
+        QVERIFY(legacy.supportsAudio);
+        QVERIFY(legacy.audioCodec.isEmpty());
     }
 
     void videoPacketRoundTrip()
@@ -252,6 +263,81 @@ private slots:
         const QByteArray oversized =
             QByteArray(1, static_cast<char>(PacketKind::Audio)) + QByteArray(AudioRules::kMaxChunkBytes + 4, '\0');
         QCOMPARE(SessionPacket::decode(oversized).type, SessionPacket::Type::Invalid);
+    }
+
+    void audioAdpcmCodecKnownVector()
+    {
+        const QByteArray pcm = QByteArray::fromHex(
+            "000018fce8030cfed0070000b80bf401d007e803e803dc050000d00718fcc409");
+        const QByteArray expectedAdpcm = QByteArray::fromHex("080000000000000018fc00007777e70e77777707");
+        const QByteArray expectedDecoded =
+            QByteArray::fromHex("000018fc0b0023fc290041fc680080fcf00008fd15022dfef2ffa40027fcf105");
+
+        const QByteArray encoded = AudioAdpcmCodec::encodeChunk(pcm);
+        QCOMPARE(encoded, expectedAdpcm);
+        QVERIFY(AudioAdpcmCodec::isValidEncodedChunk(encoded));
+        QByteArray decoded;
+        QVERIFY(AudioAdpcmCodec::decodeChunk(encoded, decoded));
+        QCOMPARE(decoded, expectedDecoded);
+    }
+
+    void audioAdpcmRoundTripAndValidation()
+    {
+        const double pi = std::acos(-1.0);
+        QByteArray pcm(AudioRules::kChunkBytes, '\0');
+        for (int frame = 0; frame < AudioRules::kChunkBytes / AudioRules::kFrameBytes; ++frame) {
+            const auto left = static_cast<qint16>(std::lround(12000.0 * std::sin(2.0 * pi * frame / 50.0)));
+            const auto right = static_cast<qint16>(std::lround(9000.0 * std::cos(2.0 * pi * frame / 80.0)));
+            const int offset = frame * AudioRules::kFrameBytes;
+            pcm[offset] = static_cast<char>(static_cast<quint16>(left) & 0xFF);
+            pcm[offset + 1] = static_cast<char>((static_cast<quint16>(left) >> 8) & 0xFF);
+            pcm[offset + 2] = static_cast<char>(static_cast<quint16>(right) & 0xFF);
+            pcm[offset + 3] = static_cast<char>((static_cast<quint16>(right) >> 8) & 0xFF);
+        }
+
+        const QByteArray encoded = AudioAdpcmCodec::encodeChunk(pcm);
+        QCOMPARE(encoded.size(), 972);
+        const double ratio = double(pcm.size()) / double(encoded.size());
+        QVERIFY(ratio >= 3.9 && ratio <= 4.1);
+        QVERIFY(AudioAdpcmCodec::isValidEncodedChunk(encoded));
+
+        QByteArray decoded;
+        QVERIFY(AudioAdpcmCodec::decodeChunk(encoded, decoded));
+        QCOMPARE(decoded.size(), pcm.size());
+        long long totalError = 0;
+        for (int i = 0; i < pcm.size(); i += 2) {
+            const auto original = static_cast<qint16>(
+                static_cast<quint8>(pcm.at(i)) | (static_cast<quint8>(pcm.at(i + 1)) << 8));
+            const auto restored = static_cast<qint16>(
+                static_cast<quint8>(decoded.at(i)) | (static_cast<quint8>(decoded.at(i + 1)) << 8));
+            totalError += std::abs(int(original) - int(restored));
+        }
+        const double meanError = double(totalError) / double(pcm.size() / 2);
+        QVERIFY(meanError >= 0.0 && meanError <= 500.0);
+
+        // Packet round-trip via packet kind 7.
+        const QByteArray packetBytes = SessionPacketCodec::encodeAudioAdpcm(encoded);
+        QCOMPARE(static_cast<quint8>(packetBytes.at(0)), static_cast<quint8>(PacketKind::AudioAdpcm));
+        const SessionPacket packet = SessionPacket::decode(packetBytes);
+        QCOMPARE(packet.type, SessionPacket::Type::AudioAdpcm);
+        QCOMPARE(packet.audioAdpcmData, encoded);
+
+        // Invalid encoder inputs and malformed blocks are rejected.
+        QVERIFY(AudioAdpcmCodec::encodeChunk(QByteArray()).isEmpty());
+        QVERIFY(AudioAdpcmCodec::encodeChunk(QByteArray(3, '\0')).isEmpty());
+        QVERIFY(AudioAdpcmCodec::encodeChunk(QByteArray(AudioRules::kMaxChunkBytes + 4, '\0')).isEmpty());
+        QVERIFY(SessionPacketCodec::encodeAudioAdpcm(QByteArrayLiteral("\x01\x02\x03")).isEmpty());
+        QVERIFY(!AudioAdpcmCodec::decodeChunk(QByteArray(), decoded));
+        QVERIFY(!AudioAdpcmCodec::decodeChunk(QByteArray(AudioAdpcmCodec::kHeaderBytes, '\0'), decoded));
+        QByteArray badStep = encoded;
+        badStep[6] = 99;
+        QVERIFY(!AudioAdpcmCodec::isValidEncodedChunk(badStep));
+        QVERIFY(!AudioAdpcmCodec::decodeChunk(badStep, decoded));
+        const QByteArray malformed =
+            QByteArray(1, static_cast<char>(PacketKind::AudioAdpcm)) + QByteArrayLiteral("\x01\x02\x03");
+        QCOMPARE(SessionPacket::decode(malformed).type, SessionPacket::Type::Invalid);
+        QCOMPARE(SessionPacket::decode(QByteArray(1, static_cast<char>(PacketKind::AudioAdpcm)) + badStep).type,
+                 SessionPacket::Type::Invalid);
     }
 
     void fileChunkPacketRoundTrip()

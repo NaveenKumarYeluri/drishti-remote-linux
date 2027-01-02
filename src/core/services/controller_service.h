@@ -27,8 +27,11 @@ struct ControllerSessionInfo {
     bool supportsClipboard = false;
     bool supportsFileTransfer = false;
     bool supportsAudio = false;
+    QString audioCodec = QStringLiteral("pcm");
     QString authMode = QStringLiteral("code");
     TransportKind transportKind = TransportKind::DirectTcp;
+
+    bool supportsAdpcmAudio() const { return audioCodec == QLatin1String("adpcm"); }
 };
 
 /// Controller engine: direct/relay connection, optional P2P upgrade, SRP handshake, video/audio

@@ -373,6 +373,7 @@ void HostService::startRunner(const HostHandshakeResult &result, TransportKind k
     ctx.transportKind = kind;
     ctx.isUnattended = result.isUnattended;
     ctx.viewOnly = result.viewOnly;
+    ctx.controllerSupportsAdpcmAudio = result.controllerSupportsAdpcmAudio;
 
     std::unique_ptr<IAudioCapture> audioCapture;
     if (m_options.shareAudio && m_options.audioCaptureFactory) {
