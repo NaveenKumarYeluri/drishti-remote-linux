@@ -24,6 +24,7 @@ class QVBoxLayout;
 
 namespace drishti {
 
+class Chip;
 class ControllerService;
 class ConsentPrompt;
 class HostChatDialog;
@@ -49,7 +50,7 @@ private slots:
     void onConnectClicked();
 
 private:
-    enum class Page { Home, Connect, Sessions, Recordings, Settings, About };
+    enum class Page { Home, Connect, Sessions, Recordings, Settings, Unattended, About };
 
     void setupUi();
     QWidget *createSidebar();
@@ -62,6 +63,7 @@ private:
     QWidget *createSessionsPage();
     QWidget *createRecordingsPage();
     QWidget *createSettingsPage();
+    QWidget *createUnattendedPage();
     QWidget *createAboutPage();
     QWidget *wrapPage(QWidget *inner, int maxWidth) const;
 
@@ -75,6 +77,10 @@ private:
     void refreshSettingsPage();
     void saveSettings();
     void setSettingsStatus(const QString &text, bool error);
+    void enableUnattendedAccess();
+    void disableUnattendedAccess();
+    void refreshUnattendedUi();
+    void setUnattendedStatus(const QString &text, bool error);
     void setDiagnosticsStatus(const QString &text, bool error);
     void exportLogs();
     void openLogsFolder();
@@ -118,6 +124,7 @@ private:
     QLabel *m_securityCode = nullptr;
     QLabel *m_sharingSummary = nullptr;
     QLabel *m_hostStatus = nullptr;
+    QLabel *m_homeUnattended = nullptr;
     QCheckBox *m_acceptConnections = nullptr;
     QPushButton *m_copyCode = nullptr;
     QLabel *m_nearbyEmpty = nullptr;
@@ -162,6 +169,14 @@ private:
     QString m_sessionAuth;
     QDateTime m_sessionStartedUtc;
     bool m_sessionConnected = false;
+
+    // Unattended
+    Chip *m_unattendedChip = nullptr;
+    QLabel *m_unattendedStatusText = nullptr;
+    QLineEdit *m_newUnattendedPassword = nullptr;
+    QLineEdit *m_confirmUnattendedPassword = nullptr;
+    QPushButton *m_removeUnattendedBtn = nullptr;
+    QLabel *m_unattendedStatus = nullptr;
 
     // Sessions
     QFrame *m_sessionEmpty = nullptr;

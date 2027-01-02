@@ -2373,6 +2373,75 @@ private slots:
         host.stop();
     }
 
+    void hostUnattendedPasswordLiveConfiguration()
+    {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const int port = probe.serverPort();
+        probe.close();
+
+        FakeScreen screen;
+        FakeInput input;
+        FakeClipboard clipboard;
+        AppSettings settings;
+        settings.setUnattendedPassword(QStringLiteral("Meera-pass-42"));
+
+        HostOptions hostOptions;
+        hostOptions.deviceId = QStringLiteral("123456789");
+        hostOptions.displayName = QStringLiteral("Meera-PC");
+        hostOptions.directPort = port;
+        hostOptions.listenAddress = QStringLiteral("127.0.0.1");
+        hostOptions.enableRelay = false;
+        hostOptions.enableLanDiscovery = false;
+        hostOptions.enableP2P = false;
+        hostOptions.allowIncoming = true;
+        hostOptions.allowAttended = true;
+        hostOptions.unattendedVerifier = settings.unattendedVerifierValue();
+        hostOptions.hasUnattendedVerifier = true;
+        hostOptions.screen = &screen;
+        hostOptions.input = &input;
+        hostOptions.clipboard = &clipboard;
+        hostOptions.receivedFilesDirectory = tempDir.filePath(QStringLiteral("received"));
+
+        HostService host(hostOptions);
+        int promptCount = 0;
+        connect(&host, &HostService::consentRequested, this, [&promptCount](ConsentPrompt *prompt) {
+            ++promptCount;
+            QTimer::singleShot(5, prompt, &ConsentPrompt::allow);
+        });
+        host.start();
+        QVERIFY(host.status().directListening);
+
+        ControllerOptions controllerOptions;
+        controllerOptions.controllerName = QStringLiteral("Aarav-Laptop");
+        controllerOptions.enableP2P = false;
+        ControllerService controller(controllerOptions);
+        controller.connectDirect(QStringLiteral("127.0.0.1"), port, QStringLiteral("Meera-pass-42"),
+                                 QStringLiteral("password"), false);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.isConnected(), 5000);
+        QCOMPARE(controller.sessionInfo().authMode, QStringLiteral("password"));
+        QCOMPARE(promptCount, 0);
+        controller.disconnectFromHost();
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.isConnected(), 3000);
+
+        // Disabling the password updates the running host without a restart.
+        HostOptions cleared = hostOptions;
+        cleared.unattendedVerifier = SrpVerifier{};
+        cleared.hasUnattendedVerifier = false;
+        host.updateOptions(cleared);
+
+        ControllerService rejected(controllerOptions);
+        QSignalSpy failedSpy(&rejected, &ControllerService::failed);
+        rejected.connectDirect(QStringLiteral("127.0.0.1"), port, QStringLiteral("Meera-pass-42"),
+                               QStringLiteral("password"), false);
+        QTRY_VERIFY_WITH_TIMEOUT(failedSpy.count() >= 1, 5000);
+        QVERIFY(!rejected.isConnected());
+        QCOMPARE(failedSpy.last().at(0).toString(), QStringLiteral("unattended_disabled"));
+        host.stop();
+    }
+
     void viewerAudioControllerBehavior()
     {
         auto fake = std::make_unique<FakeAudioPlayback>();

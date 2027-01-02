@@ -77,7 +77,7 @@ The handshake is identical for direct and relayed sessions. Pre-handshake text f
 - **Direct peer-to-peer (UDP hole punching)** is enabled by default on hosts. Disable the **Settings → Hosting & network → Direct peer-to-peer (UDP hole punching)** toggle if you do not want direct peer traffic, and expose the relay's UDP port only if you want P2P across the internet.
 - **Local network discovery** is enabled by default and advertises this PC's device ID, display name, platform/version, and direct port on UDP `47825` (multicast, broadcast, and loopback) so other Drishti Remote PCs on the same network can list it under **Nearby devices**. Disable **Settings → Hosting & network → Local network discovery** on networks where you do not want this announcement.
 - Use **View only** on the Connect page when you only need to look at a remote screen; check that the host's consent dialog says view only before approving.
-- Enable unattended access only on machines you physically control, with a long unique password, disk encryption, and automatic lock.
+- Enable unattended access only on machines you physically control, with a long unique password (the **Unattended** page requires at least 8 characters), disk encryption, and automatic lock. Disable it there when you are not using it.
 - Restrict who can reach the relay port (firewall, VPN, or TLS reverse proxy).
 - Review **Sessions** history for unexpected incoming connections.
 - The address book is local-only data in `~/.config/drishti-remote/settings.json`: saved device names, groups, favorites, targets, and optional per-device relay URLs are stored in plaintext (no codes or passwords are saved). They reveal which computers you connect to, so protect your user account and disk.

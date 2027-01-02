@@ -184,7 +184,7 @@ MainWindow::MainWindow(QWidget *parent)
     setWindowTitle(QStringLiteral("Drishti Remote"));
     setWindowIcon(Icons::appIcon());
     resize(1200, 760);
-    setMinimumSize(860, 500);
+    setMinimumSize(860, 540);
     setupUi();
     refreshLocalRelayUi();
     refreshUpdateUi();
@@ -260,6 +260,7 @@ QWidget *MainWindow::createSidebar()
     addNav(Page::Sessions, tr("Sessions"), Icons::Name::Sessions);
     addNav(Page::Recordings, tr("Recordings"), Icons::Name::Recordings);
     addNav(Page::Settings, tr("Settings"), Icons::Name::Settings);
+    addNav(Page::Unattended, tr("Unattended"), Icons::Name::Lock);
     addNav(Page::About, tr("About"), Icons::Name::About);
     layout->addLayout(nav);
     layout->addStretch();
@@ -316,6 +317,7 @@ QWidget *MainWindow::createContent()
     addPage(Page::Sessions, createSessionsPage());
     addPage(Page::Recordings, createRecordingsPage());
     addPage(Page::Settings, createSettingsPage());
+    addPage(Page::Unattended, createUnattendedPage());
     addPage(Page::About, createAboutPage());
     return content;
 }
@@ -357,6 +359,8 @@ void MainWindow::navigateTo(Page page)
     }
     if (page == Page::Recordings) {
         refreshRecordings();
+    } else if (page == Page::Unattended) {
+        refreshUnattendedUi();
     }
 }
 
@@ -453,6 +457,19 @@ QWidget *MainWindow::createHomePage()
         statusBar()->showMessage(tr("Security code copied."), 3000);
     });
     codeLayout->addWidget(m_copyCode, 0, Qt::AlignLeft);
+    auto *unattendedRow = subtle(codeCard);
+    auto *unattendedRowLayout = new QHBoxLayout(unattendedRow);
+    unattendedRowLayout->setContentsMargins(12, 10, 12, 10);
+    unattendedRowLayout->setSpacing(10);
+    auto *unattendedGlyph = new QLabel(unattendedRow);
+    unattendedGlyph->setPixmap(Icons::pixmap(Icons::Name::Lock, QStringLiteral("#74809A"), 15));
+    unattendedGlyph->setFixedSize(15, 15);
+    unattendedGlyph->setAlignment(Qt::AlignVCenter);
+    unattendedRowLayout->addWidget(unattendedGlyph, 0, Qt::AlignVCenter);
+    m_homeUnattended = caption(QString(), unattendedRow);
+    m_homeUnattended->setWordWrap(true);
+    unattendedRowLayout->addWidget(m_homeUnattended, 1, Qt::AlignVCenter);
+    codeLayout->addWidget(unattendedRow);
     codeLayout->addStretch();
     cardsLayout->addWidget(codeCard, 1);
     addRow(layout, cards);
@@ -1331,6 +1348,77 @@ QWidget *MainWindow::createSettingsPage()
     return wrapPage(page, 0);
 }
 
+// ---------------------------------------------------------------- Unattended
+
+QWidget *MainWindow::createUnattendedPage()
+{
+    auto *page = new QWidget;
+    auto *layout = pageLayout(page);
+
+    addRow(layout, headerRow(
+                      tr("Unattended access"),
+                      tr("Allow connecting with a saved password instead of a one-time code and approval."),
+                      page));
+
+    auto *accessCard = card(page);
+    auto *accessLayout = cardLayout(accessCard, 20, 14);
+
+    auto *statusSurface = subtle(accessCard);
+    auto *statusRow = new QHBoxLayout(statusSurface);
+    statusRow->setContentsMargins(12, 10, 12, 10);
+    statusRow->setSpacing(12);
+    m_unattendedChip = chip(tr("Unattended"), QStringLiteral("chip"), statusSurface);
+    statusRow->addWidget(m_unattendedChip, 0, Qt::AlignTop);
+    m_unattendedStatusText = caption(QString(), statusSurface);
+    m_unattendedStatusText->setWordWrap(true);
+    statusRow->addWidget(m_unattendedStatusText, 1, Qt::AlignVCenter);
+    accessLayout->addWidget(statusSurface);
+
+    accessLayout->addWidget(errorBox(
+        tr("Only enable this on a PC you keep physically secure. Anyone with the password can control it without you present. The password itself is never stored — only a salted SRP verifier."),
+        accessCard));
+
+    auto *passwordRow = new QHBoxLayout;
+    passwordRow->setSpacing(12);
+    m_newUnattendedPassword = lineEdit(accessCard, tr("New password (at least 8 characters)"));
+    m_newUnattendedPassword->setEchoMode(QLineEdit::Password);
+    m_newUnattendedPassword->setAccessibleName(tr("New unattended password"));
+    m_confirmUnattendedPassword = lineEdit(accessCard, tr("Confirm password"));
+    m_confirmUnattendedPassword->setEchoMode(QLineEdit::Password);
+    m_confirmUnattendedPassword->setAccessibleName(tr("Confirm unattended password"));
+    passwordRow->addWidget(m_newUnattendedPassword, 1);
+    passwordRow->addWidget(m_confirmUnattendedPassword, 1);
+    accessLayout->addLayout(passwordRow);
+
+    auto *actions = new QHBoxLayout;
+    actions->setSpacing(10);
+    auto *enableButton = button(tr("Enable / change password"), "primary", accessCard);
+    connect(enableButton, &QPushButton::clicked, this, &MainWindow::enableUnattendedAccess);
+    connect(m_newUnattendedPassword, &QLineEdit::returnPressed, this,
+            &MainWindow::enableUnattendedAccess);
+    connect(m_confirmUnattendedPassword, &QLineEdit::returnPressed, this,
+            &MainWindow::enableUnattendedAccess);
+    actions->addWidget(enableButton);
+    m_removeUnattendedBtn = button(tr("Disable unattended access"), "dangerOutline", accessCard);
+    connect(m_removeUnattendedBtn, &QPushButton::clicked, this, &MainWindow::disableUnattendedAccess);
+    actions->addWidget(m_removeUnattendedBtn);
+    actions->addStretch(1);
+    accessLayout->addLayout(actions);
+
+    m_unattendedStatus = label(QString(), "statusText", accessCard);
+    m_unattendedStatus->hide();
+    accessLayout->addWidget(m_unattendedStatus);
+
+    addRow(layout, accessCard);
+
+    addRow(layout, infoBox(
+              tr("Unattended connections still use SRP-6a and end-to-end AES-256-GCM encryption. They skip the host approval prompt, so share the password only with people you trust."),
+              page));
+
+    refreshUnattendedUi();
+    return wrapPage(page, 920);
+}
+
 // ---------------------------------------------------------------- About
 
 QWidget *MainWindow::createAboutPage()
@@ -1565,6 +1653,9 @@ void MainWindow::configureAndStartHost(IScreenCapture *screen, IInputSink *input
     options.enableLanDiscovery = m_settings.enableLanDiscovery;
     options.enableP2P = m_settings.enableP2P;
     options.allowAttended = m_settings.allowAttended;
+    options.unattendedVerifier = m_settings.unattendedEnabled ? m_settings.unattendedVerifierValue()
+                                                              : SrpVerifier{};
+    options.hasUnattendedVerifier = options.unattendedVerifier.isValid();
     options.forceViewOnly = !controlAvailable;
     options.input = controlAvailable ? input : nullptr;
     options.clipboard = m_clipboard;
@@ -1617,6 +1708,7 @@ void MainWindow::refreshHosting()
     }
     const HostStatus status = m_host->status();
     refreshNearbyDevices(status.lanDevices);
+    refreshUnattendedUi();
     m_securityCode->setText(status.running ? status.securityCode : QStringLiteral("----"));
     m_copyCode->setEnabled(status.running);
     if (!status.running) {
@@ -2325,6 +2417,104 @@ void MainWindow::saveSettings()
     } else {
         setSettingsStatus(tr("Settings saved."), false);
     }
+}
+
+void MainWindow::enableUnattendedAccess()
+{
+    const QString password = m_newUnattendedPassword ? m_newUnattendedPassword->text() : QString();
+    if (password.size() < 8) {
+        setUnattendedStatus(tr("Unattended password must be at least 8 characters."), true);
+        return;
+    }
+    if (password != (m_confirmUnattendedPassword ? m_confirmUnattendedPassword->text() : QString())) {
+        setUnattendedStatus(tr("The two passwords do not match."), true);
+        return;
+    }
+    AppSettings updated = m_settings;
+    updated.setUnattendedPassword(password);
+    if (!m_store.save(updated)) {
+        setUnattendedStatus(
+            tr("Unattended access could not be saved. Check that your settings directory is writable."),
+            true);
+        return;
+    }
+    m_settings = updated;
+    if (m_newUnattendedPassword) {
+        m_newUnattendedPassword->clear();
+    }
+    if (m_confirmUnattendedPassword) {
+        m_confirmUnattendedPassword->clear();
+    }
+    AppLog::info(QStringLiteral("security"), QStringLiteral("Unattended access enabled"));
+    if (m_host && m_host->isRunning()) {
+        setHosting(true);
+    }
+    refreshUnattendedUi();
+    setUnattendedStatus(
+        tr("Unattended access enabled. Only a salted verifier is stored on this PC."), false);
+}
+
+void MainWindow::disableUnattendedAccess()
+{
+    AppSettings updated = m_settings;
+    updated.clearUnattendedPassword();
+    if (!m_store.save(updated)) {
+        setUnattendedStatus(
+            tr("Unattended access could not be disabled. Check that your settings directory is writable."),
+            true);
+        return;
+    }
+    m_settings = updated;
+    if (m_newUnattendedPassword) {
+        m_newUnattendedPassword->clear();
+    }
+    if (m_confirmUnattendedPassword) {
+        m_confirmUnattendedPassword->clear();
+    }
+    AppLog::info(QStringLiteral("security"), QStringLiteral("Unattended access disabled"));
+    if (m_host && m_host->isRunning()) {
+        setHosting(true);
+    }
+    refreshUnattendedUi();
+    setUnattendedStatus(
+        tr("Unattended access disabled. Approval is required for every connection again."), false);
+}
+
+void MainWindow::refreshUnattendedUi()
+{
+    const bool enabled = m_settings.unattendedEnabled && m_settings.unattendedVerifierValue().isValid();
+    if (m_unattendedChip) {
+        m_unattendedChip->setText(tr("Unattended"));
+        m_unattendedChip->setTone(enabled ? QStringLiteral("chipOnline") : QStringLiteral("chip"));
+    }
+    if (m_unattendedStatusText) {
+        m_unattendedStatusText->setText(
+            enabled
+                ? tr("Unattended access is ON. Anyone with the saved password can connect without approval.")
+                : tr("Unattended access is OFF. Every connection requires the one-time code and your approval."));
+    }
+    if (m_removeUnattendedBtn) {
+        m_removeUnattendedBtn->setVisible(enabled);
+    }
+    if (m_homeUnattended) {
+        m_homeUnattended->setText(
+            enabled
+                ? tr("Unattended access is ON — the saved password allows connections without approval.")
+                : tr("Unattended access is OFF. Approval is required for every connection."));
+    }
+}
+
+void MainWindow::setUnattendedStatus(const QString &text, bool error)
+{
+    if (!m_unattendedStatus) {
+        return;
+    }
+    m_unattendedStatus->setObjectName(error ? QStringLiteral("statusError")
+                                            : QStringLiteral("statusSuccess"));
+    m_unattendedStatus->setText(text);
+    m_unattendedStatus->style()->unpolish(m_unattendedStatus);
+    m_unattendedStatus->style()->polish(m_unattendedStatus);
+    m_unattendedStatus->show();
 }
 
 void MainWindow::setDiagnosticsStatus(const QString &text, bool error)
