@@ -1254,6 +1254,63 @@ private slots:
         listener.stop();
     }
 
+    void hostLanDiscoveryReportsNearbyDevices()
+    {
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const int directPort = probe.serverPort();
+        probe.close();
+        const int lanPort = 47836;
+
+        FakeScreen screen;
+        FakeInput input;
+        FakeClipboard clipboard;
+        HostOptions options;
+        options.deviceId = QStringLiteral("123456789");
+        options.displayName = QStringLiteral("Meera-PC");
+        options.directPort = directPort;
+        options.listenAddress = QStringLiteral("127.0.0.1");
+        options.enableRelay = false;
+        options.enableP2P = false;
+        options.enableLanDiscovery = true;
+        options.lanDiscoveryPort = lanPort;
+        options.screen = &screen;
+        options.input = &input;
+        options.clipboard = &clipboard;
+
+        HostService host(options);
+        host.start();
+        QVERIFY(host.status().lanDiscoveryActive);
+        QVERIFY(host.status().directListening);
+
+        LanDiscoveryAnnouncer announcer(QStringLiteral("987654321"), QStringLiteral("Aarav-PC"), 47822,
+                                       QStringLiteral("0.1.0"), QStringLiteral("linux"), lanPort);
+        announcer.start();
+        QTRY_VERIFY_WITH_TIMEOUT(!host.status().lanDevices.isEmpty(), 5000);
+        bool found = false;
+        for (const DiscoveredDevice &device : host.status().lanDevices) {
+            QVERIFY(device.deviceId != QStringLiteral("123456789"));
+            if (device.deviceId == QStringLiteral("987654321")) {
+                found = true;
+                QCOMPARE(device.name, QStringLiteral("Aarav-PC"));
+                QCOMPARE(device.directPort, 47822);
+            }
+        }
+        QVERIFY(found);
+        announcer.stop();
+
+        HostOptions disabled = options;
+        disabled.enableLanDiscovery = false;
+        host.updateOptions(disabled);
+        QVERIFY(!host.status().lanDiscoveryActive);
+        QVERIFY(host.status().lanDevices.isEmpty());
+        QVERIFY(host.status().directListening);
+
+        host.stop();
+        QVERIFY(!host.status().lanDiscoveryActive);
+        QVERIFY(host.status().lanDevices.isEmpty());
+    }
+
     void udpTransportRoundTrip()
     {
         auto *s1 = new QUdpSocket(this);
@@ -1590,6 +1647,11 @@ private slots:
         fresh.displayName = QStringLiteral("Meera-PC");
         fresh.shareAudio = true;
         fresh.directPort = 47999;
+        fresh.allowAttended = false;
+        fresh.enableRelay = false;
+        fresh.enableDirectListener = false;
+        fresh.enableLanDiscovery = false;
+        fresh.enableP2P = false;
         fresh.defaultJpegQuality = 500; // normalized to 95 on save
         fresh.theme = QStringLiteral("Light");
         fresh.setUnattendedPassword(QStringLiteral("secret-pass"));
@@ -1618,6 +1680,11 @@ private slots:
         QCOMPARE(loaded.defaultJpegQuality, 95);
         QCOMPARE(loaded.directPort, 47999);
         QVERIFY(loaded.shareAudio);
+        QVERIFY(!loaded.allowAttended);
+        QVERIFY(!loaded.enableRelay);
+        QVERIFY(!loaded.enableDirectListener);
+        QVERIFY(!loaded.enableLanDiscovery);
+        QVERIFY(!loaded.enableP2P);
         QCOMPARE(loaded.theme, QStringLiteral("Light"));
         QVERIFY(loaded.unattendedVerifierValue().isValid());
         QCOMPARE(loaded.savedDevices.size(), 1);

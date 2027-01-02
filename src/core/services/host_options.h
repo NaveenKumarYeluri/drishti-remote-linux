@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/crypto/srp.h"
+#include "core/net/lan_discovery.h"
 #include "core/session/handshake.h"
 #include "core/transport/transport.h"
 
@@ -89,6 +90,7 @@ struct HostStatus {
     QString relayState = QStringLiteral("Disabled");
     QString relayMessage;
     bool lanDiscoveryActive = false;
+    QList<DiscoveredDevice> lanDevices;
     QString securityCode;
     QDateTime securityCodeExpiresAtUtc;
     QList<ActiveHostSession> sessions;

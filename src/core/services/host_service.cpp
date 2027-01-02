@@ -42,6 +42,9 @@ HostService::HostService(const HostOptions &options, QObject *parent)
     m_relayRetryTimer = new QTimer(this);
     m_relayRetryTimer->setSingleShot(true);
     connect(m_relayRetryTimer, &QTimer::timeout, this, &HostService::onRelayReconnect);
+    m_lanPollTimer = new QTimer(this);
+    m_lanPollTimer->setInterval(3000);
+    connect(m_lanPollTimer, &QTimer::timeout, this, &HostService::updateLanDevices);
 }
 
 HostService::~HostService()
@@ -59,6 +62,7 @@ void HostService::updateOptions(const HostOptions &options)
         || options.enableRelay != m_options.enableRelay
         || options.enableDirectListener != m_options.enableDirectListener
         || options.enableLanDiscovery != m_options.enableLanDiscovery
+        || options.enableP2P != m_options.enableP2P
         || options.allowIncoming != m_options.allowIncoming
         || options.shareAudio != m_options.shareAudio
         || options.displayName != m_options.displayName
@@ -73,13 +77,6 @@ void HostService::updateOptions(const HostOptions &options)
         return;
     }
     if (wasRunning) {
-        if (m_options.enableLanDiscovery && !m_announcer) {
-            ensureDiscovery();
-        } else if (!m_options.enableLanDiscovery && m_announcer) {
-            m_announcer->stop();
-            m_announcer->deleteLater();
-            m_announcer = nullptr;
-        }
         emit statusChanged();
     }
 }
@@ -99,7 +96,8 @@ HostStatus HostService::status() const
     s.relayState = !m_running || !m_options.enableRelay ? QStringLiteral("Disabled")
         : m_relayRegistered ? QStringLiteral("Connected") : QStringLiteral("Connecting");
     s.relayMessage = m_relay && m_relay->isConnected() ? QString() : QString();
-    s.lanDiscoveryActive = m_announcer && m_announcer->isRunning();
+    s.lanDiscoveryActive = m_lanListener && m_lanListener->isRunning();
+    s.lanDevices = m_lanDevices;
     s.securityCode = OneTimeCode::format(m_securityCode);
     s.securityCodeExpiresAtUtc = m_codeExpiryUtc;
     s.sessions = m_active.values();
@@ -127,13 +125,71 @@ void HostService::ensureDiscovery()
     if (!m_options.enableLanDiscovery || !m_options.allowIncoming) {
         return;
     }
-    if (!m_announcer) {
-        m_announcer = new LanDiscoveryAnnouncer(m_options.deviceId, m_options.displayName, m_options.directPort,
-                                                m_options.version, m_options.platform,
-                                                m_options.lanDiscoveryPort, this);
+    if (!m_lanListener) {
+        m_lanListener = new LanDiscoveryListener(m_options.deviceId, m_options.lanDiscoveryPort, this);
+        connect(m_lanListener, &LanDiscoveryListener::devicesChanged, this, &HostService::updateLanDevices);
     }
-    if (!m_announcer->isRunning()) {
-        m_announcer->start();
+    if (!m_lanListener->isRunning()) {
+        m_lanListener->start();
+    }
+    if (!m_lanListener->isRunning()) {
+        return;
+    }
+    if (m_options.enableDirectListener) {
+        if (!m_announcer) {
+            m_announcer = new LanDiscoveryAnnouncer(m_options.deviceId, m_options.displayName,
+                                                    m_options.directPort, m_options.version,
+                                                    m_options.platform, m_options.lanDiscoveryPort, this);
+        }
+        if (!m_announcer->isRunning()) {
+            m_announcer->start();
+        }
+    }
+    if (!m_lanPollTimer->isActive()) {
+        m_lanPollTimer->start();
+    }
+    updateLanDevices();
+}
+
+void HostService::stopDiscovery()
+{
+    if (m_lanPollTimer) {
+        m_lanPollTimer->stop();
+    }
+    if (m_lanListener) {
+        m_lanListener->stop();
+        m_lanListener->deleteLater();
+        m_lanListener = nullptr;
+    }
+    if (m_announcer) {
+        m_announcer->stop();
+        m_announcer->deleteLater();
+        m_announcer = nullptr;
+    }
+    m_lanDevices.clear();
+}
+
+void HostService::updateLanDevices()
+{
+    QList<DiscoveredDevice> devices;
+    if (m_running && m_lanListener && m_lanListener->isRunning()) {
+        devices = m_lanListener->devices();
+    }
+    bool changed = devices.size() != m_lanDevices.size();
+    if (!changed) {
+        for (int i = 0; i < devices.size(); ++i) {
+            const DiscoveredDevice &a = devices.at(i);
+            const DiscoveredDevice &b = m_lanDevices.at(i);
+            if (a.deviceId != b.deviceId || a.name != b.name || a.platform != b.platform
+                || a.version != b.version || a.directPort != b.directPort || a.address != b.address) {
+                changed = true;
+                break;
+            }
+        }
+    }
+    m_lanDevices = devices;
+    if (changed) {
+        emit statusChanged();
     }
 }
 
@@ -207,11 +263,7 @@ void HostService::stop()
         m_tcpServerV4->deleteLater();
         m_tcpServerV4 = nullptr;
     }
-    if (m_announcer) {
-        m_announcer->stop();
-        m_announcer->deleteLater();
-        m_announcer = nullptr;
-    }
+    stopDiscovery();
     teardownRelay();
     const auto prompts = m_prompts;
     m_prompts.clear();

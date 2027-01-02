@@ -16,6 +16,7 @@ class QTimer;
 namespace drishti {
 
 class LanDiscoveryAnnouncer;
+class LanDiscoveryListener;
 class RelayClient;
 class RelaySessionTransport;
 class SessionHandshake;
@@ -79,6 +80,8 @@ private:
     void beginHandshake(Transport *transport, const QString &controllerHint);
     void startRunner(const HostHandshakeResult &result, TransportKind kind, const QString &sessionId);
     void ensureDiscovery();
+    void stopDiscovery();
+    void updateLanDevices();
     void handleApproval(const AuthContext &context, std::function<void(bool)> decision);
 
     HostOptions m_options;
@@ -89,6 +92,9 @@ private:
     QTcpServer *m_tcpServer = nullptr;
     QTcpServer *m_tcpServerV4 = nullptr;
     LanDiscoveryAnnouncer *m_announcer = nullptr;
+    LanDiscoveryListener *m_lanListener = nullptr;
+    QTimer *m_lanPollTimer = nullptr;
+    QList<DiscoveredDevice> m_lanDevices;
     RelayClient *m_relay = nullptr;
     QTimer *m_codeTimer = nullptr;
     QTimer *m_relayRetryTimer = nullptr;

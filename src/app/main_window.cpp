@@ -457,6 +457,22 @@ QWidget *MainWindow::createHomePage()
     cardsLayout->addWidget(codeCard, 1);
     addRow(layout, cards);
 
+    auto *nearbyCard = card(page);
+    auto *nearbyLayout = cardLayout(nearbyCard, 20, 12);
+    nearbyLayout->addWidget(h2(tr("Nearby devices"), nearbyCard));
+    nearbyLayout->addWidget(caption(
+        tr("Other Drishti Remote PCs discovered on your local network. Select Connect to fill in their direct address."),
+        nearbyCard));
+    m_nearbyEmpty = caption(
+        tr("No devices found yet. Open Drishti Remote on another PC on this network and it will appear here automatically."),
+        nearbyCard);
+    m_nearbyEmpty->setWordWrap(true);
+    nearbyLayout->addWidget(m_nearbyEmpty);
+    m_nearbyList = new QVBoxLayout;
+    m_nearbyList->setSpacing(8);
+    nearbyLayout->addLayout(m_nearbyList);
+    addRow(layout, nearbyCard);
+
     return wrapPage(page, 0);
 }
 
@@ -486,16 +502,8 @@ QWidget *MainWindow::createConnectPage()
     modes->addWidget(m_relayMode, 1);
     modes->addWidget(m_directMode, 1);
     form->addLayout(modes);
-    const auto selectMode = [this](bool direct) {
-        m_directSelected = direct;
-        m_relayMode->setChecked(!direct);
-        m_directMode->setChecked(direct);
-        m_targetLabel->setText(direct ? tr("ADDRESS") : tr("DEVICE ID"));
-        m_target->setPlaceholderText(direct ? tr("host or host:port") : tr("9-digit device ID"));
-        updateRelayHint();
-    };
-    connect(m_relayMode, &ModeCard::clicked, this, [selectMode]() { selectMode(false); });
-    connect(m_directMode, &ModeCard::clicked, this, [selectMode]() { selectMode(true); });
+    connect(m_relayMode, &ModeCard::clicked, this, [this]() { selectConnectMode(false); });
+    connect(m_directMode, &ModeCard::clicked, this, [this]() { selectConnectMode(true); });
     m_relayMode->setChecked(true);
 
     // Target
@@ -653,6 +661,42 @@ QWidget *MainWindow::createConnectPage()
               tr("Connections are end-to-end encrypted with SRP-6a and AES-256-GCM. A relay server only forwards encrypted packets — it never sees your screen, code, or password."),
               page));
     return wrapPage(page, 960);
+}
+
+void MainWindow::selectConnectMode(bool direct)
+{
+    m_directSelected = direct;
+    if (m_relayMode) {
+        m_relayMode->setChecked(!direct);
+    }
+    if (m_directMode) {
+        m_directMode->setChecked(direct);
+    }
+    if (m_targetLabel) {
+        m_targetLabel->setText(direct ? tr("ADDRESS") : tr("DEVICE ID"));
+    }
+    if (m_target) {
+        m_target->setPlaceholderText(direct ? tr("host or host:port") : tr("9-digit device ID"));
+    }
+    updateRelayHint();
+}
+
+void MainWindow::prefillDirectTarget(const QString &address)
+{
+    selectConnectMode(true);
+    if (m_target) {
+        m_target->setText(address);
+    }
+    if (m_secret) {
+        m_secret->clear();
+    }
+    if (m_errorFrame) {
+        m_errorFrame->hide();
+    }
+    navigateTo(Page::Connect);
+    if (m_secret) {
+        m_secret->setFocus();
+    }
 }
 
 // ---------------------------------------------------------------- Sessions
@@ -1010,6 +1054,35 @@ QWidget *MainWindow::createSettingsPage()
     auto *networkCard = card(page);
     auto *networkLayout = cardLayout(networkCard);
     networkLayout->addWidget(h2(tr("Hosting & network"), networkCard));
+    const auto addToggleRow = [networkCard, networkLayout](const QString &title, const QString &description,
+                                                           bool checked,
+                                                           const QString &accessibleName) {
+        auto *row = new QWidget(networkCard);
+        auto *rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(0, 6, 0, 0);
+        rowLayout->setSpacing(16);
+        auto *text = new QVBoxLayout;
+        text->setSpacing(2);
+        text->addWidget(label(title, "h3", row));
+        auto *desc = caption(description, row);
+        desc->setWordWrap(true);
+        text->addWidget(desc);
+        rowLayout->addLayout(text, 1);
+        auto *check = new QCheckBox(row);
+        check->setChecked(checked);
+        check->setAccessibleName(accessibleName);
+        rowLayout->addWidget(check, 0, Qt::AlignVCenter);
+        networkLayout->addWidget(row);
+        return check;
+    };
+    m_allowAttended = addToggleRow(
+        tr("Allow attended sessions"),
+        tr("People with the current one-time code can ask to connect; you approve each request."),
+        m_settings.allowAttended, tr("Allow attended sessions"));
+    m_enableRelay = addToggleRow(
+        tr("Register on the relay server"),
+        tr("Required for connections over the internet using your 9-digit device ID."),
+        m_settings.enableRelay, tr("Register on the relay server"));
     m_relayUrl = lineEdit(networkCard, tr("ws:// or wss:// address of your relay"));
     m_relayUrl->setText(m_settings.relayUrl);
     networkLayout->addWidget(field(networkCard, tr("RELAY URL"), m_relayUrl,
@@ -1018,28 +1091,32 @@ QWidget *MainWindow::createSettingsPage()
     m_proxyUrl->setText(m_settings.proxyUrl);
     networkLayout->addWidget(field(networkCard, tr("HTTP PROXY (OPTIONAL)"), m_proxyUrl,
                                    tr("HTTP/HTTPS proxy for relay WebSocket connections on this PC. Leave blank to connect directly; credentials and paths are not supported.")));
-    networkLayout->addWidget(caption(
-        tr("The relay URL applies to outgoing connections immediately and to hosting the next time you turn sharing on."),
-        networkCard));
-    auto *audioRow = new QWidget(networkCard);
-    auto *audioLayout = new QHBoxLayout(audioRow);
-    audioLayout->setContentsMargins(0, 6, 0, 0);
-    audioLayout->setSpacing(16);
-    auto *audioText = new QVBoxLayout;
-    audioText->setSpacing(2);
-    audioText->addWidget(label(tr("Share system audio"), "h3", audioRow));
-    auto *audioCaption = caption(
+    m_enableDirectListener = addToggleRow(
+        tr("Direct TCP listener"),
+        tr("Accepts direct connections on your LAN, or over the internet if you forward the port."),
+        m_settings.enableDirectListener, tr("Direct TCP listener"));
+    m_directPort = new QSpinBox(networkCard);
+    m_directPort->setRange(1024, 65535);
+    m_directPort->setValue(m_settings.directPort);
+    m_directPort->setMaximumWidth(180);
+    networkLayout->addWidget(field(networkCard, tr("DIRECT PORT"), m_directPort,
+                                   tr("TCP port between 1024 and 65535. Default is 47821.")));
+    m_enableLanDiscovery = addToggleRow(
+        tr("Local network discovery"),
+        tr("Announces this PC on your network and lists other Drishti Remote devices automatically."),
+        m_settings.enableLanDiscovery, tr("Local network discovery"));
+    m_enableP2P = addToggleRow(
+        tr("Direct peer-to-peer (UDP hole punching)"),
+        tr("When the relay server supports it, try a direct encrypted UDP path and fall back to the relay if hole punching fails."),
+        m_settings.enableP2P, tr("Direct peer-to-peer (UDP hole punching)"));
+    m_shareAudio = addToggleRow(
+        tr("Share system audio"),
         tr("Stream this PC's speaker output to connected controllers (encrypted end-to-end; off by default; never recorded to disk)."),
-        audioRow);
-    audioCaption->setWordWrap(true);
-    audioText->addWidget(audioCaption);
-    audioLayout->addLayout(audioText, 1);
-    m_shareAudio = new QCheckBox(audioRow);
-    m_shareAudio->setChecked(m_settings.shareAudio);
-    m_shareAudio->setAccessibleName(tr("Share system audio"));
+        m_settings.shareAudio, tr("Share system audio"));
     m_shareAudio->setToolTip(tr("Share this PC's system audio with connected controllers"));
-    audioLayout->addWidget(m_shareAudio, 0, Qt::AlignVCenter);
-    networkLayout->addWidget(audioRow);
+    networkLayout->addWidget(caption(
+        tr("Hosting changes apply immediately while sharing is active. The relay URL also applies to outgoing connections."),
+        networkCard));
     addRow(layout, networkCard);
 
     auto *updateCard = card(page);
@@ -1485,8 +1562,9 @@ void MainWindow::configureAndStartHost(IScreenCapture *screen, IInputSink *input
     options.enableRelay = m_settings.enableRelay;
     options.enableDirectListener = m_settings.enableDirectListener;
     options.directPort = m_settings.directPort;
-    options.enableLanDiscovery = false;
-    options.enableP2P = false;
+    options.enableLanDiscovery = m_settings.enableLanDiscovery;
+    options.enableP2P = m_settings.enableP2P;
+    options.allowAttended = m_settings.allowAttended;
     options.forceViewOnly = !controlAvailable;
     options.input = controlAvailable ? input : nullptr;
     options.clipboard = m_clipboard;
@@ -1534,9 +1612,11 @@ void MainWindow::refreshHosting()
 {
     refreshHostSessions();
     if (!m_host) {
+        refreshNearbyDevices({});
         return;
     }
     const HostStatus status = m_host->status();
+    refreshNearbyDevices(status.lanDevices);
     m_securityCode->setText(status.running ? status.securityCode : QStringLiteral("----"));
     m_copyCode->setEnabled(status.running);
     if (!status.running) {
@@ -1578,6 +1658,52 @@ void MainWindow::refreshHosting()
         status.sessions.isEmpty()
             ? (m_hostControlAvailable ? tr("Accepting view and control requests") : tr("Accepting view-only requests"))
             : tr("Screen sharing active"));
+}
+
+void MainWindow::refreshNearbyDevices(const QList<DiscoveredDevice> &devices)
+{
+    if (!m_nearbyList || !m_nearbyEmpty) {
+        return;
+    }
+    bool changed = devices.size() != m_nearbyDevices.size();
+    if (!changed) {
+        for (int i = 0; i < devices.size(); ++i) {
+            const DiscoveredDevice &a = devices.at(i);
+            const DiscoveredDevice &b = m_nearbyDevices.at(i);
+            if (a.deviceId != b.deviceId || a.name != b.name || a.directPort != b.directPort
+                || a.address != b.address) {
+                changed = true;
+                break;
+            }
+        }
+    }
+    if (!changed) {
+        return;
+    }
+    m_nearbyDevices = devices;
+    clearLayout(m_nearbyList);
+    m_nearbyEmpty->setVisible(devices.isEmpty());
+    for (const DiscoveredDevice &device : devices) {
+        auto *row = subtle(m_nearbyList->parentWidget());
+        auto *rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(12, 10, 12, 10);
+        rowLayout->setSpacing(12);
+        rowLayout->addWidget(iconTile(Icons::Name::Monitor, QStringLiteral("iconAccent"), row), 0,
+                             Qt::AlignVCenter);
+        auto *titles = new QVBoxLayout;
+        titles->setSpacing(1);
+        titles->addWidget(label(device.name, "h3", row));
+        titles->addWidget(caption(device.deviceId, row));
+        rowLayout->addLayout(titles, 1);
+        auto *endpoint = label(device.endpointText(), "mono", row);
+        endpoint->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        rowLayout->addWidget(endpoint, 0, Qt::AlignVCenter);
+        auto *connectButton = button(tr("Connect"), "secondary", row);
+        connect(connectButton, &QPushButton::clicked, this,
+                [this, address = device.endpointText()]() { prefillDirectTarget(address); });
+        rowLayout->addWidget(connectButton, 0, Qt::AlignVCenter);
+        m_nearbyList->addWidget(row);
+    }
 }
 
 void MainWindow::refreshHostSessions()
@@ -2047,6 +2173,25 @@ void MainWindow::refreshSettingsPage()
     m_controllerNameSetting->setText(m_settings.controllerName);
     m_relayUrl->setText(m_settings.relayUrl);
     m_proxyUrl->setText(m_settings.proxyUrl);
+    if (m_allowAttended) {
+        m_allowAttended->setChecked(m_settings.allowAttended);
+    }
+    if (m_enableRelay) {
+        m_enableRelay->setChecked(m_settings.enableRelay);
+    }
+    if (m_enableDirectListener) {
+        m_enableDirectListener->setChecked(m_settings.enableDirectListener);
+    }
+    if (m_directPort) {
+        const QSignalBlocker blocker(m_directPort);
+        m_directPort->setValue(m_settings.directPort);
+    }
+    if (m_enableLanDiscovery) {
+        m_enableLanDiscovery->setChecked(m_settings.enableLanDiscovery);
+    }
+    if (m_enableP2P) {
+        m_enableP2P->setChecked(m_settings.enableP2P);
+    }
     if (m_shareAudio) {
         m_shareAudio->setChecked(m_settings.shareAudio);
     }
@@ -2122,6 +2267,24 @@ void MainWindow::saveSettings()
     updated.relayUrl = relay.toString();
     updated.proxyUrl = normalizedProxy;
     updated.theme = m_theme->currentData().toString();
+    if (m_allowAttended) {
+        updated.allowAttended = m_allowAttended->isChecked();
+    }
+    if (m_enableRelay) {
+        updated.enableRelay = m_enableRelay->isChecked();
+    }
+    if (m_enableDirectListener) {
+        updated.enableDirectListener = m_enableDirectListener->isChecked();
+    }
+    if (m_directPort) {
+        updated.directPort = m_directPort->value();
+    }
+    if (m_enableLanDiscovery) {
+        updated.enableLanDiscovery = m_enableLanDiscovery->isChecked();
+    }
+    if (m_enableP2P) {
+        updated.enableP2P = m_enableP2P->isChecked();
+    }
     updated.shareAudio = m_shareAudio && m_shareAudio->isChecked();
     if (!autostartFailed) {
         updated.startWithWindows = startAtLogin;
@@ -2471,7 +2634,7 @@ void MainWindow::onConnectClicked()
         ? m_settings.effectiveControllerName()
         : m_controllerName->text().trimmed();
     options.proxyUrl = m_settings.proxyUrl;
-    options.enableP2P = false;
+    options.enableP2P = m_settings.enableP2P;
     options.clipboard = m_clipboard;
     m_controller = new ControllerService(options, this);
     connect(m_controller, &ControllerService::connected, this, [this](const ControllerSessionInfo &info) {

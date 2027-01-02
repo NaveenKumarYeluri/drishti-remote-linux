@@ -91,7 +91,10 @@ private:
     void onPortalCaptureFailed(const QString &message);
     void showHostingError(const QString &message);
     void refreshHosting();
+    void refreshNearbyDevices(const QList<DiscoveredDevice> &devices);
     void refreshHostSessions();
+    void selectConnectMode(bool direct);
+    void prefillDirectTarget(const QString &address);
     void openHostChat(const ActiveHostSession &session);
     void requestConsent(ConsentPrompt *prompt);
     void refreshAddressBook();
@@ -117,6 +120,9 @@ private:
     QLabel *m_hostStatus = nullptr;
     QCheckBox *m_acceptConnections = nullptr;
     QPushButton *m_copyCode = nullptr;
+    QLabel *m_nearbyEmpty = nullptr;
+    QVBoxLayout *m_nearbyList = nullptr;
+    QList<DiscoveredDevice> m_nearbyDevices;
     HostService *m_host = nullptr;
     LinuxClipboard *m_clipboard = nullptr;
     X11ScreenCapture *m_x11Screen = nullptr;
@@ -184,6 +190,12 @@ private:
     QLineEdit *m_relayUrl = nullptr;
     QLineEdit *m_proxyUrl = nullptr;
     QComboBox *m_theme = nullptr;
+    QCheckBox *m_allowAttended = nullptr;
+    QCheckBox *m_enableRelay = nullptr;
+    QCheckBox *m_enableDirectListener = nullptr;
+    QSpinBox *m_directPort = nullptr;
+    QCheckBox *m_enableLanDiscovery = nullptr;
+    QCheckBox *m_enableP2P = nullptr;
     QCheckBox *m_shareAudio = nullptr;
     QCheckBox *m_startAtLogin = nullptr;
     QCheckBox *m_autoCheckUpdates = nullptr;
