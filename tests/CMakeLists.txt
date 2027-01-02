@@ -23,6 +23,8 @@ add_executable(drishti_core_tests
     ../src/app/services/log_writer.h
     ../src/app/services/recording_controller.cpp
     ../src/app/services/recording_controller.h
+    ../src/app/services/recording_export.cpp
+    ../src/app/services/recording_export.h
     ../src/app/services/recording_player.cpp
     ../src/app/services/recording_player.h
     ../src/app/services/recordings_library.cpp

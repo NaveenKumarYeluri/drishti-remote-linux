@@ -26,6 +26,8 @@ add_executable(DrishtiRemote
     services/log_writer.cpp
     services/recording_controller.h
     services/recording_controller.cpp
+    services/recording_export.h
+    services/recording_export.cpp
     services/recording_player.h
     services/recording_player.cpp
     services/recordings_library.h

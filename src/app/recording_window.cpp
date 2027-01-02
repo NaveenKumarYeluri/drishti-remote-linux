@@ -6,13 +6,18 @@
 #include "styles/ui_helpers.h"
 
 #include <QCloseEvent>
+#include <QComboBox>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QStyle>
 #include <QVBoxLayout>
 
 #include <limits>
@@ -62,8 +67,12 @@ RecordingWindow::RecordingWindow(const QString &filePath, QWidget *parent)
 
     auto *controls = new QFrame(this);
     controls->setObjectName(QStringLiteral("recordingControls"));
-    auto *controlsLayout = new QHBoxLayout(controls);
-    controlsLayout->setContentsMargins(14, 10, 14, 10);
+    auto *controlsColumn = new QVBoxLayout(controls);
+    controlsColumn->setContentsMargins(14, 10, 14, 10);
+    controlsColumn->setSpacing(8);
+
+    auto *controlsLayout = new QHBoxLayout;
+    controlsLayout->setContentsMargins(0, 0, 0, 0);
     controlsLayout->setSpacing(12);
 
     m_playButton = Ui::button(m_player->playPauseButtonText(), "primary", controls);
@@ -86,6 +95,51 @@ RecordingWindow::RecordingWindow(const QString &filePath, QWidget *parent)
     m_positionLabel = Ui::label(m_player->positionText(), "mono", controls);
     m_positionLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     controlsLayout->addWidget(m_positionLabel, 0, Qt::AlignVCenter);
+
+    m_exportResolution = new QComboBox(controls);
+    m_exportResolution->setFixedWidth(118);
+    m_exportResolution->setToolTip(
+        tr("MOV export resolution (Original copies JPEG frames unchanged)"));
+    m_exportResolution->addItems(RecordingPlayer::exportResolutionOptions());
+    m_exportResolution->setCurrentText(m_player->selectedExportResolution());
+    connect(m_exportResolution, &QComboBox::currentTextChanged, m_player,
+            &RecordingPlayer::setSelectedExportResolution);
+    controlsLayout->addWidget(m_exportResolution, 0, Qt::AlignVCenter);
+
+    m_exportAviButton = Ui::button(m_player->exportButtonText(), "secondary", controls);
+    m_exportAviButton->setMinimumWidth(100);
+    m_exportAviButton->setToolTip(
+        tr("Export this recording as a constant-rate Motion JPEG AVI file"));
+    connect(m_exportAviButton, &QPushButton::clicked, this, [this] { chooseExport(false); });
+    controlsLayout->addWidget(m_exportAviButton, 0, Qt::AlignVCenter);
+
+    m_exportMovButton = Ui::button(m_player->exportMovButtonText(), "secondary", controls);
+    m_exportMovButton->setMinimumWidth(100);
+    m_exportMovButton->setToolTip(tr("Export as a variable-frame-rate QuickTime MOV (MJPEG); "
+                                     "choose a resolution to re-encode"));
+    connect(m_exportMovButton, &QPushButton::clicked, this, [this] { chooseExport(true); });
+    controlsLayout->addWidget(m_exportMovButton, 0, Qt::AlignVCenter);
+    controlsColumn->addLayout(controlsLayout);
+
+    m_exportProgress = new QProgressBar(controls);
+    m_exportProgress->setRange(0, 100);
+    m_exportProgress->setValue(0);
+    m_exportProgress->setTextVisible(false);
+    m_exportProgress->setFixedHeight(6);
+    m_exportProgress->setVisible(false);
+    controlsColumn->addWidget(m_exportProgress);
+
+    m_exportStatusRow = new QWidget(controls);
+    auto *statusLayout = new QHBoxLayout(m_exportStatusRow);
+    statusLayout->setContentsMargins(0, 0, 0, 0);
+    statusLayout->setSpacing(12);
+    m_exportStatus = Ui::label(QString(), "statusText", m_exportStatusRow);
+    statusLayout->addWidget(m_exportStatus, 1);
+    m_cancelExportButton = Ui::button(tr("Cancel export"), "secondary", m_exportStatusRow);
+    connect(m_cancelExportButton, &QPushButton::clicked, m_player, &RecordingPlayer::cancelExport);
+    statusLayout->addWidget(m_cancelExportButton, 0, Qt::AlignVCenter);
+    m_exportStatusRow->setVisible(false);
+    controlsColumn->addWidget(m_exportStatusRow);
     layout->addWidget(controls);
 
     connect(m_player, &RecordingPlayer::positionChanged, this, &RecordingWindow::syncPosition);
@@ -95,8 +149,14 @@ RecordingWindow::RecordingWindow(const QString &filePath, QWidget *parent)
         m_image = image;
         refreshImage();
     });
+    connect(m_player, &RecordingPlayer::exportingChanged, this, &RecordingWindow::refreshExportState);
+    connect(m_player, &RecordingPlayer::exportProgressChanged, this,
+            &RecordingWindow::updateExportProgress);
+    connect(m_player, &RecordingPlayer::exportStatusChanged, this,
+            &RecordingWindow::refreshExportState);
     updatePlayButton(m_player->isPlaying());
     updateFrameInfo();
+    refreshExportState();
 }
 
 bool RecordingWindow::isOpen() const
@@ -159,6 +219,79 @@ void RecordingWindow::updateFrameInfo()
 {
     if (m_frameChip && m_player) {
         m_frameChip->setText(m_player->frameInfoText());
+    }
+}
+
+void RecordingWindow::chooseExport(bool mov)
+{
+    if (!m_player || !m_player->canExport()) {
+        return;
+    }
+    const QFileInfo info(m_player->filePath());
+    const QString extension = mov ? QStringLiteral(".mov") : QStringLiteral(".avi");
+    const QString suggestedPath = info.absolutePath() + QLatin1Char('/') + info.baseName()
+        + extension;
+    const QString title = mov ? tr("Export recording as MOV") : tr("Export recording as AVI");
+    const QString filter = mov
+        ? tr("QuickTime movie (MJPEG, variable frame rate) (*.mov)")
+        : tr("AVI video (MJPEG) (*.avi)");
+    const QString destination = QFileDialog::getSaveFileName(this, title, suggestedPath, filter);
+    if (destination.trimmed().isEmpty()) {
+        return;
+    }
+    if (mov) {
+        m_player->exportMov(destination);
+    } else {
+        m_player->exportAvi(destination);
+    }
+}
+
+void RecordingWindow::refreshExportState()
+{
+    if (!m_player) {
+        return;
+    }
+    const bool canExport = m_player->canExport();
+    if (m_exportResolution) {
+        m_exportResolution->setEnabled(canExport);
+    }
+    if (m_exportAviButton) {
+        m_exportAviButton->setEnabled(canExport);
+        m_exportAviButton->setText(m_player->exportButtonText());
+    }
+    if (m_exportMovButton) {
+        m_exportMovButton->setEnabled(canExport);
+        m_exportMovButton->setText(m_player->exportMovButtonText());
+    }
+    if (m_exportProgress) {
+        m_exportProgress->setVisible(m_player->isExporting());
+        m_exportProgress->setValue(m_player->exportProgressPercent());
+    }
+    if (m_cancelExportButton) {
+        m_cancelExportButton->setVisible(m_player->isExporting());
+    }
+    if (m_exportStatus) {
+        const bool hasStatus = m_player->hasExportStatus();
+        m_exportStatus->setText(m_player->exportStatusMessage());
+        m_exportStatus->setVisible(hasStatus);
+        if (hasStatus) {
+            const char *style = m_player->isExportStatusError()
+                ? "statusError"
+                : (m_player->isExportStatusSuccess() ? "statusSuccess" : "statusText");
+            m_exportStatus->setObjectName(QString::fromLatin1(style));
+            m_exportStatus->style()->unpolish(m_exportStatus);
+            m_exportStatus->style()->polish(m_exportStatus);
+        }
+    }
+    if (m_exportStatusRow) {
+        m_exportStatusRow->setVisible(m_player->isExporting() || m_player->hasExportStatus());
+    }
+}
+
+void RecordingWindow::updateExportProgress(int percent)
+{
+    if (m_exportProgress) {
+        m_exportProgress->setValue(percent);
     }
 }
 

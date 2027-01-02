@@ -14,6 +14,7 @@
 #include "platform/portal_screencast_helpers.h"
 #include "platform/xdg_autostart.h"
 #include "app/services/recording_controller.h"
+#include "app/services/recording_export.h"
 #include "app/services/recording_player.h"
 #include "app/services/recordings_library.h"
 #include "app/services/session_recording.h"
@@ -305,6 +306,42 @@ void appendLe64(QByteArray &out, qint64 value)
     out.append(buffer, 8);
 }
 
+quint32 readLe32(const QByteArray &data, int offset)
+{
+    return qFromLittleEndian<quint32>(reinterpret_cast<const uchar *>(data.constData() + offset));
+}
+
+qint32 readLeI32(const QByteArray &data, int offset)
+{
+    return qFromLittleEndian<qint32>(reinterpret_cast<const uchar *>(data.constData() + offset));
+}
+
+quint32 readBe32(const QByteArray &data, int offset)
+{
+    return qFromBigEndian<quint32>(reinterpret_cast<const uchar *>(data.constData() + offset));
+}
+
+quint16 readBe16(const QByteArray &data, int offset)
+{
+    return qFromBigEndian<quint16>(reinterpret_cast<const uchar *>(data.constData() + offset));
+}
+
+QByteArray fourCc(const QByteArray &data, int offset)
+{
+    return data.mid(offset, 4);
+}
+
+int findBox(const QByteArray &data, const char *fourCcName, int start = 0)
+{
+    const QByteArray marker(fourCcName, 4);
+    for (int i = qMax(0, start); i <= data.size() - 4; ++i) {
+        if (data.mid(i, 4) == marker) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 QByteArray recordingMagic()
 {
     return QByteArray(SessionRecordingConstants::kMagic, 8);
@@ -401,6 +438,26 @@ bool writeValidRecording(const QString &path, const QString &hostName, const QDa
     }
     elapsed = 500;
     return recorder->stop().saved;
+}
+
+QString writeTimedRecording(const QString &path, const QList<QPair<qint64, QByteArray>> &frames,
+                            int width, int height, qint64 endElapsedMs)
+{
+    qint64 elapsed = 0;
+    const QDateTime started(QDate(2026, 12, 26), QTime(10, 0), QTimeZone::utc());
+    auto recorder = SessionRecorder::start(QStringLiteral("Export PC"), QString(), QStringLiteral("0.1.0-test"),
+                                           started, [&elapsed] { return elapsed; }, path);
+    if (!recorder) {
+        return {};
+    }
+    for (const auto &entry : frames) {
+        elapsed = entry.first;
+        if (!recorder->writeFrame(makeVideoFrame(entry.second, width, height)).isWritten()) {
+            return {};
+        }
+    }
+    elapsed = endElapsedMs;
+    return recorder->stop().saved ? path : QString();
 }
 
 struct TarSpec {
@@ -2878,6 +2935,430 @@ private slots:
         QVERIFY(!invalidPlayer.isPlaying());
         invalidPlayer.setPositionMs(1000);
         QCOMPARE(invalidPlayer.positionMs(), 0);
+    }
+
+    void recordingExportAviWritesMjpegWithIndexAndAtomicMove()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QList<QByteArray> payloads = {
+            QByteArray("\xff\xd8\x01\x02\xff\xd9", 6),
+            QByteArray("\xff\xd8\x03\x04\x05\xff\xd9", 7),
+            QByteArray("\xff\xd8\x06\xff\xd9", 5),
+        };
+        const QString recordingPath = dir.filePath(QStringLiteral("export.drishtirec"));
+        QCOMPARE(writeTimedRecording(recordingPath,
+                                     {{0, payloads.at(0)}, {200, payloads.at(1)}, {400, payloads.at(2)}},
+                                     320, 180, 600),
+                 recordingPath);
+        SessionRecordingFile recording;
+        QVERIFY(recording.open(recordingPath));
+        const QString outputWithoutExtension = dir.filePath(QStringLiteral("exported"));
+        const QString expectedOutput = outputWithoutExtension + QStringLiteral(".avi");
+        QList<double> progress;
+        const RecordingExportResult result = RecordingAviExporter::exportRecording(
+            recording, outputWithoutExtension, [&progress](double value) { progress.append(value); });
+        QVERIFY2(result.success, qPrintable(result.errorMessage));
+        QVERIFY(!result.canceled);
+        QCOMPARE(result.outputPath, expectedOutput);
+        QCOMPARE(result.frameCount, 3);
+        QCOMPARE(result.sizeBytes, QFileInfo(expectedOutput).size());
+        QVERIFY(QFile::exists(expectedOutput));
+        QVERIFY(!QFile::exists(expectedOutput + QStringLiteral(".part")));
+        QVERIFY(progress.size() >= 3);
+        int underHundred = 0;
+        for (double value : progress) {
+            if (value < 100.0) {
+                ++underHundred;
+            }
+        }
+        QCOMPARE(underHundred, 2);
+        QCOMPARE(progress.last(), 100.0);
+
+        const QByteArray bytes = readFileBytes(expectedOutput);
+        QCOMPARE(fourCc(bytes, 0), QByteArrayLiteral("RIFF"));
+        QCOMPARE(readLe32(bytes, 4), static_cast<quint32>(bytes.size() - 8));
+        QCOMPARE(fourCc(bytes, 8), QByteArrayLiteral("AVI "));
+        QCOMPARE(fourCc(bytes, 12), QByteArrayLiteral("LIST"));
+        QCOMPARE(fourCc(bytes, 20), QByteArrayLiteral("hdrl"));
+        QCOMPARE(fourCc(bytes, 24), QByteArrayLiteral("avih"));
+        QCOMPARE(readLeI32(bytes, 28), 56);
+
+        constexpr int avih = 32;
+        QCOMPARE(readLe32(bytes, avih), 200000u);
+        QCOMPARE(readLe32(bytes, avih + 4), 35u);
+        QCOMPARE(readLe32(bytes, avih + 12), 0x10u);
+        QCOMPARE(readLe32(bytes, avih + 16), 3u);
+        QCOMPARE(readLe32(bytes, avih + 24), 1u);
+        QCOMPARE(readLe32(bytes, avih + 28), 7u);
+        QCOMPARE(readLe32(bytes, avih + 32), 320u);
+        QCOMPARE(readLe32(bytes, avih + 36), 180u);
+
+        QCOMPARE(fourCc(bytes, 88), QByteArrayLiteral("strh"));
+        QCOMPARE(readLeI32(bytes, 92), 56);
+        QCOMPARE(fourCc(bytes, 96), QByteArrayLiteral("vids"));
+        QCOMPARE(fourCc(bytes, 100), QByteArrayLiteral("MJPG"));
+        QCOMPARE(readLe32(bytes, 96 + 20), 200000u);
+        QCOMPARE(readLe32(bytes, 96 + 24), 1000000u);
+        QCOMPARE(readLe32(bytes, 96 + 32), 3u);
+
+        QCOMPARE(fourCc(bytes, 152), QByteArrayLiteral("strf"));
+        QCOMPARE(readLeI32(bytes, 156), 40);
+        QCOMPARE(readLe32(bytes, 160), 40u);
+        QCOMPARE(readLeI32(bytes, 164), 320);
+        QCOMPARE(readLeI32(bytes, 168), 180);
+        QCOMPARE(fourCc(bytes, 176), QByteArrayLiteral("MJPG"));
+
+        QCOMPARE(fourCc(bytes, 200), QByteArrayLiteral("LIST"));
+        QCOMPARE(fourCc(bytes, 208), QByteArrayLiteral("movi"));
+        constexpr int moviFourCcPosition = 208;
+        const int moviEnd = 208 + readLeI32(bytes, 204);
+        QCOMPARE(fourCc(bytes, 212), QByteArrayLiteral("00dc"));
+        QCOMPARE(readLeI32(bytes, 216), 6);
+        QCOMPARE(bytes.mid(220, 6), payloads.at(0));
+        QCOMPARE(fourCc(bytes, moviEnd), QByteArrayLiteral("idx1"));
+        QCOMPARE(readLeI32(bytes, moviEnd + 4), 48);
+        const QList<int> expectedSizes = {6, 7, 5};
+        for (int i = 0; i < 3; ++i) {
+            const int entry = moviEnd + 8 + i * 16;
+            QCOMPARE(fourCc(bytes, entry), QByteArrayLiteral("00dc"));
+            QCOMPARE(readLe32(bytes, entry + 4), 0x10u);
+            const int offset = readLeI32(bytes, entry + 8);
+            QCOMPARE(readLeI32(bytes, entry + 12), expectedSizes.at(i));
+            QCOMPARE(fourCc(bytes, moviFourCcPosition + offset), QByteArrayLiteral("00dc"));
+        }
+        QCOMPARE(RecordingAviExporter::ensureExtension(QStringLiteral("clip")),
+                 QStringLiteral("clip.avi"));
+        QCOMPARE(RecordingAviExporter::ensureExtension(QStringLiteral("clip.AVI")),
+                 QStringLiteral("clip.AVI"));
+    }
+
+    void recordingExportAviFailureAndCancellationPreserveOutput()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString recordingPath = dir.filePath(QStringLiteral("cancel.drishtirec"));
+        QList<QPair<qint64, QByteArray>> timed;
+        for (int i = 0; i < 5; ++i) {
+            timed.append({i * 200, QByteArray("\xff\xd8\x06\xff\xd9", 5)});
+        }
+        QCOMPARE(writeTimedRecording(recordingPath, timed, 320, 180, 1000), recordingPath);
+        SessionRecordingFile recording;
+        QVERIFY(recording.open(recordingPath));
+        const QString outputPath = dir.filePath(QStringLiteral("existing.avi"));
+        QVERIFY(writeFileBytes(outputPath, "old export"));
+
+        const RecordingExportResult canceled =
+            RecordingAviExporter::exportRecording(recording, outputPath, {}, [] { return true; });
+        QVERIFY(!canceled.success);
+        QVERIFY(canceled.canceled);
+        QCOMPARE(canceled.outputPath, outputPath);
+        QCOMPARE(readFileBytes(outputPath), QByteArrayLiteral("old export"));
+        QVERIFY(!QFile::exists(outputPath + QStringLiteral(".part")));
+
+        const RecordingExportResult samePath = RecordingAviExporter::exportRecording(recording, recordingPath);
+        QVERIFY(!samePath.success);
+        QVERIFY(samePath.errorMessage.contains(QStringLiteral("different output file")));
+        QVERIFY(!QFile::exists(recordingPath + QStringLiteral(".part")));
+
+        const RecordingExportResult emptyOutput = RecordingAviExporter::exportRecording(recording,
+                                                                                          QStringLiteral("  "));
+        QVERIFY(!emptyOutput.success);
+        QCOMPARE(emptyOutput.errorMessage, QStringLiteral("Choose an output file."));
+
+        const RecordingExportResult missing =
+            RecordingAviExporter::exportFile(dir.filePath(QStringLiteral("missing.drishtirec")), outputPath);
+        QVERIFY(!missing.success);
+        QVERIFY(!missing.errorMessage.isEmpty());
+        QCOMPARE(readFileBytes(outputPath), QByteArrayLiteral("old export"));
+
+        const QString emptyRecordingPath = dir.filePath(QStringLiteral("empty.drishtirec"));
+        QVERIFY(writeFileBytes(emptyRecordingPath,
+                               recordingHeaderBytes()
+                                   + footerBytes(QDateTime(QDate(2026, 12, 26), QTime(10, 0, 1),
+                                                           QTimeZone::utc())
+                                                     .toMSecsSinceEpoch(),
+                                                 1000, 0)));
+        SessionRecordingFile emptyRecording;
+        QVERIFY(emptyRecording.open(emptyRecordingPath));
+        const RecordingExportResult noFrames = RecordingAviExporter::exportRecording(
+            emptyRecording, dir.filePath(QStringLiteral("empty.avi")));
+        QVERIFY(!noFrames.success);
+        QCOMPARE(noFrames.errorMessage, QStringLiteral("This recording has no frames to export."));
+    }
+
+    void recordingExportMovWritesVariableFrameRateQuickTime()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QList<QByteArray> payloads = {
+            QByteArray("\xff\xd8\x01\x02\xff\xd9", 6),
+            QByteArray("\xff\xd8\x03\x04\x05\xff\xd9", 7),
+            QByteArray("\xff\xd8\x06\x07\x08\x09\xff\xd9", 8),
+            QByteArray("\xff\xd8\x0a\x0b\xff\xd9", 6),
+        };
+        const QString recordingPath = dir.filePath(QStringLiteral("mov.drishtirec"));
+        QCOMPARE(writeTimedRecording(recordingPath,
+                                     {{0, payloads.at(0)},
+                                      {100, payloads.at(1)},
+                                      {350, payloads.at(2)},
+                                      {1000, payloads.at(3)}},
+                                     320, 180, 1500),
+                 recordingPath);
+        SessionRecordingFile recording;
+        QVERIFY(recording.open(recordingPath));
+        const QString outputWithoutExtension = dir.filePath(QStringLiteral("exported-mov"));
+        const QString expectedOutput = outputWithoutExtension + QStringLiteral(".mov");
+        QList<double> progress;
+        const RecordingExportResult result = RecordingMovExporter::exportRecording(
+            recording, outputWithoutExtension, RecordingExportOptions{},
+            [&progress](double value) { progress.append(value); });
+        QVERIFY2(result.success, qPrintable(result.errorMessage));
+        QVERIFY(!result.canceled);
+        QCOMPARE(result.outputPath, expectedOutput);
+        QCOMPARE(result.frameCount, 4);
+        QCOMPARE(result.sizeBytes, QFileInfo(expectedOutput).size());
+        QVERIFY(QFile::exists(expectedOutput));
+        QVERIFY(!QFile::exists(expectedOutput + QStringLiteral(".part")));
+        QVERIFY(!progress.isEmpty());
+        QCOMPARE(progress.last(), 100.0);
+        QCOMPARE(RecordingMovExporter::ensureExtension(QStringLiteral("clip")),
+                 QStringLiteral("clip.mov"));
+        QCOMPARE(RecordingMovExporter::ensureExtension(QStringLiteral("clip.MOV")),
+                 QStringLiteral("clip.MOV"));
+
+        const QByteArray bytes = readFileBytes(expectedOutput);
+        QCOMPARE(readBe32(bytes, 0), 24u);
+        QCOMPARE(fourCc(bytes, 4), QByteArrayLiteral("ftyp"));
+        QCOMPARE(fourCc(bytes, 8), QByteArrayLiteral("qt  "));
+        QCOMPARE(fourCc(bytes, 16), QByteArrayLiteral("qt  "));
+        QCOMPARE(fourCc(bytes, 20), QByteArrayLiteral("isom"));
+        QCOMPARE(fourCc(bytes, 28), QByteArrayLiteral("mdat"));
+        qint64 payloadTotal = 0;
+        for (const QByteArray &payload : payloads) {
+            payloadTotal += payload.size();
+        }
+        const quint32 mdatSize = readBe32(bytes, 24);
+        QCOMPARE(mdatSize, static_cast<quint32>(8 + payloadTotal));
+        int expectedOffset = 32;
+        for (const QByteArray &payload : payloads) {
+            QCOMPARE(bytes.mid(expectedOffset, payload.size()), payload);
+            expectedOffset += payload.size();
+        }
+        const int moovOffset = 24 + static_cast<int>(mdatSize);
+        QCOMPARE(fourCc(bytes, moovOffset + 4), QByteArrayLiteral("moov"));
+
+        const int stts = findBox(bytes, "stts", moovOffset);
+        QVERIFY(stts > 0);
+        QCOMPARE(readBe32(bytes, stts + 4), 0u);
+        QCOMPARE(readBe32(bytes, stts + 8), 4u);
+        const QList<quint32> expectedDurations = {100, 250, 650, 500};
+        for (int i = 0; i < expectedDurations.size(); ++i) {
+            const int entry = stts + 12 + i * 8;
+            QCOMPARE(readBe32(bytes, entry), 1u);
+            QCOMPARE(readBe32(bytes, entry + 4), expectedDurations.at(i));
+        }
+
+        const int stsz = findBox(bytes, "stsz", moovOffset);
+        QVERIFY(stsz > 0);
+        QCOMPARE(readBe32(bytes, stsz + 12), 4u);
+        for (int i = 0; i < payloads.size(); ++i) {
+            QCOMPARE(readBe32(bytes, stsz + 16 + i * 4), static_cast<quint32>(payloads.at(i).size()));
+        }
+
+        const int stco = findBox(bytes, "stco", moovOffset);
+        QVERIFY(stco > 0);
+        QCOMPARE(readBe32(bytes, stco + 8), 1u);
+        QCOMPARE(readBe32(bytes, stco + 12), 32u);
+
+        const int jpeg = findBox(bytes, "jpeg", moovOffset);
+        QVERIFY(jpeg > 0);
+        QCOMPARE(readBe16(bytes, jpeg + 28), quint16(320));
+        QCOMPARE(readBe16(bytes, jpeg + 30), quint16(180));
+    }
+
+    void recordingExportMovReencodesToCappedEvenDimensions()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray redJpeg = makeJpeg(QColor(220, 40, 40), 640, 360);
+        const QByteArray blueJpeg = makeJpeg(QColor(40, 40, 220), 640, 360);
+        QVERIFY(!redJpeg.isEmpty());
+        QVERIFY(!blueJpeg.isEmpty());
+        const QString recordingPath = dir.filePath(QStringLiteral("reencode.drishtirec"));
+        QCOMPARE(writeTimedRecording(recordingPath,
+                                     {{0, redJpeg}, {300, blueJpeg}}, 640, 360, 800),
+                 recordingPath);
+        SessionRecordingFile recording;
+        QVERIFY(recording.open(recordingPath));
+
+        const auto originalDimensions = RecordingMovExporter::targetDimensions(
+            640, 360, RecordingExportOptions{});
+        QCOMPARE(originalDimensions.first, 640);
+        QCOMPARE(originalDimensions.second, 360);
+        RecordingExportOptions options;
+        options.maxDimension = 160;
+        options.jpegQuality = 80;
+        const auto target = RecordingMovExporter::targetDimensions(640, 360, options);
+        QCOMPARE(target.first, 160);
+        QCOMPARE(target.second, 90);
+
+        const QString outputPath = dir.filePath(QStringLiteral("reencoded.mov"));
+        const RecordingExportResult result =
+            RecordingMovExporter::exportRecording(recording, outputPath, options);
+        QVERIFY2(result.success, qPrintable(result.errorMessage));
+        const QByteArray bytes = readFileBytes(outputPath);
+        const int moov = findBox(bytes, "moov");
+        QVERIFY(moov > 0);
+        const int jpeg = findBox(bytes, "jpeg", moov);
+        QVERIFY(jpeg > 0);
+        QCOMPARE(readBe16(bytes, jpeg + 28), quint16(160));
+        QCOMPARE(readBe16(bytes, jpeg + 30), quint16(90));
+        const int stsz = findBox(bytes, "stsz", moov);
+        QVERIFY(stsz > 0);
+        QCOMPARE(readBe32(bytes, stsz + 12), 2u);
+        const quint32 size1 = readBe32(bytes, stsz + 16);
+        const quint32 size2 = readBe32(bytes, stsz + 20);
+        QVERIFY(size1 > 0 && size2 > 0);
+        QVERIFY(size1 < static_cast<quint32>(redJpeg.size()));
+        QVERIFY(size2 < static_cast<quint32>(blueJpeg.size()));
+        QCOMPARE(readBe32(bytes, 24), static_cast<quint32>(8 + size1 + size2));
+        QImage decoded1;
+        QVERIFY(decoded1.loadFromData(bytes.mid(32, static_cast<int>(size1)), "JPEG"));
+        QCOMPARE(decoded1.size(), QSize(160, 90));
+    }
+
+    void recordingExportMovFailureAndCancellationPreserveOutput()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString recordingPath = dir.filePath(QStringLiteral("mov-cancel.drishtirec"));
+        QList<QPair<qint64, QByteArray>> timed;
+        for (int i = 0; i < 5; ++i) {
+            timed.append({i * 200, QByteArray("\xff\xd8\x06\xff\xd9", 5)});
+        }
+        QCOMPARE(writeTimedRecording(recordingPath, timed, 320, 180, 1000), recordingPath);
+        SessionRecordingFile recording;
+        QVERIFY(recording.open(recordingPath));
+        const QString outputPath = dir.filePath(QStringLiteral("existing.mov"));
+        QVERIFY(writeFileBytes(outputPath, "old export"));
+
+        const RecordingExportResult canceled =
+            RecordingMovExporter::exportRecording(recording, outputPath, RecordingExportOptions{},
+                                                  {}, [] { return true; });
+        QVERIFY(!canceled.success);
+        QVERIFY(canceled.canceled);
+        QCOMPARE(canceled.outputPath, outputPath);
+        QCOMPARE(readFileBytes(outputPath), QByteArrayLiteral("old export"));
+        QVERIFY(!QFile::exists(outputPath + QStringLiteral(".part")));
+
+        const RecordingExportResult samePath = RecordingMovExporter::exportRecording(recording, recordingPath);
+        QVERIFY(!samePath.success);
+        QVERIFY(samePath.errorMessage.contains(QStringLiteral("different output file")));
+
+        RecordingExportOptions badQuality;
+        badQuality.jpegQuality = 0;
+        const RecordingExportResult badQualityResult =
+            RecordingMovExporter::exportRecording(recording, outputPath, badQuality);
+        QVERIFY(!badQualityResult.success);
+        QVERIFY(badQualityResult.errorMessage.contains(QStringLiteral("JPEG quality")));
+        QCOMPARE(readFileBytes(outputPath), QByteArrayLiteral("old export"));
+
+        const RecordingExportResult missing =
+            RecordingMovExporter::exportFile(dir.filePath(QStringLiteral("missing.drishtirec")),
+                                             outputPath);
+        QVERIFY(!missing.success);
+        QVERIFY(!missing.errorMessage.isEmpty());
+    }
+
+    void recordingPlayerExportsAviAndMov()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString recordingPath = dir.filePath(QStringLiteral("player-export.drishtirec"));
+        const QByteArray redJpeg = makeJpeg(QColor(220, 40, 40));
+        const QByteArray blueJpeg = makeJpeg(QColor(40, 40, 220));
+        const QByteArray greenJpeg = makeJpeg(QColor(40, 200, 60));
+        QCOMPARE(writeTimedRecording(recordingPath,
+                                     {{0, redJpeg}, {1000, blueJpeg}, {2500, greenJpeg}},
+                                     32, 24, 3000),
+                 recordingPath);
+        RecordingPlayer player(recordingPath);
+        QVERIFY(player.isOpen());
+        QCOMPARE(RecordingPlayer::exportResolutionOptions(),
+                 QStringList({QStringLiteral("Original"), QStringLiteral("1920 px"),
+                              QStringLiteral("1280 px"), QStringLiteral("720 px")}));
+        QCOMPARE(player.selectedExportResolution(), QStringLiteral("Original"));
+        QCOMPARE(player.currentExportOptions().maxDimension, 0);
+        player.setSelectedExportResolution(QStringLiteral("720 px"));
+        QCOMPARE(player.selectedExportResolution(), QStringLiteral("720 px"));
+        QCOMPARE(player.currentExportOptions().maxDimension, 720);
+        player.setSelectedExportResolution(QStringLiteral("1280 px"));
+        QCOMPARE(player.currentExportOptions().maxDimension, 1280);
+        player.setSelectedExportResolution(QStringLiteral("1920 px"));
+        QCOMPARE(player.currentExportOptions().maxDimension, 1920);
+        player.setSelectedExportResolution(QStringLiteral("bogus"));
+        QCOMPARE(player.selectedExportResolution(), QStringLiteral("Original"));
+        QVERIFY(player.canExport());
+        QCOMPARE(player.exportButtonText(), QStringLiteral("Export AVI"));
+        QCOMPARE(player.exportMovButtonText(), QStringLiteral("Export MOV"));
+        QVERIFY(!player.hasExportStatus());
+        QVERIFY(!player.isExporting());
+        QVERIFY(!player.isExportStatusSuccess());
+        QVERIFY(!player.isExportStatusError());
+
+        QSignalSpy finishedSpy(&player, &RecordingPlayer::exportFinished);
+        QSignalSpy progressSpy(&player, &RecordingPlayer::exportProgressChanged);
+        const QString aviPath = dir.filePath(QStringLiteral("player-export.avi"));
+        player.exportAvi(aviPath);
+        QVERIFY(player.isExporting());
+        QVERIFY(!player.canExport());
+        QCOMPARE(player.exportButtonText(), QStringLiteral("Exporting..."));
+        QCOMPARE(player.exportMovButtonText(), QStringLiteral("Exporting..."));
+        QTRY_VERIFY_WITH_TIMEOUT(!player.isExporting(), 5000);
+        QCOMPARE(finishedSpy.count(), 1);
+        QVERIFY2(player.lastExportResult().success,
+                 qPrintable(player.lastExportResult().errorMessage));
+        QVERIFY(QFile::exists(aviPath));
+        QVERIFY(!QFile::exists(aviPath + QStringLiteral(".part")));
+        QCOMPARE(player.exportProgressPercent(), 100);
+        QVERIFY(player.hasExportStatus());
+        QVERIFY(player.isExportStatusSuccess());
+        QVERIFY(!player.isExportStatusError());
+        QCOMPARE(player.exportStatusMessage(),
+                 QStringLiteral("Exported 3 frames to %1.").arg(aviPath));
+        QVERIFY(!progressSpy.isEmpty());
+        QCOMPARE(progressSpy.last().at(0).toInt(), 100);
+        QVERIFY(player.canExport());
+        QCOMPARE(player.exportButtonText(), QStringLiteral("Export AVI"));
+        QCOMPARE(player.exportMovButtonText(), QStringLiteral("Export MOV"));
+        QCOMPARE(fourCc(readFileBytes(aviPath), 0), QByteArrayLiteral("RIFF"));
+
+        player.exportAvi(recordingPath);
+        QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 2, 5000);
+        QVERIFY(!player.lastExportResult().success);
+        QVERIFY(!player.isExporting());
+        QVERIFY(!player.isExportStatusSuccess());
+        QVERIFY(player.isExportStatusError());
+        QVERIFY(player.exportStatusMessage().startsWith(QStringLiteral("Export failed:")));
+        QVERIFY(player.exportStatusMessage().contains(QStringLiteral("different output file")));
+        QVERIFY(QFile::exists(recordingPath));
+        QVERIFY(!QFile::exists(recordingPath + QStringLiteral(".part")));
+
+        player.setSelectedExportResolution(QStringLiteral("720 px"));
+        const QString movPath = dir.filePath(QStringLiteral("player-export.mov"));
+        player.exportMov(movPath);
+        QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 3, 5000);
+        QVERIFY2(player.lastExportResult().success,
+                 qPrintable(player.lastExportResult().errorMessage));
+        QVERIFY(QFile::exists(movPath));
+        QVERIFY(!QFile::exists(movPath + QStringLiteral(".part")));
+        QCOMPARE(player.exportProgressPercent(), 100);
+        QVERIFY(player.isExportStatusSuccess());
+        QCOMPARE(fourCc(readFileBytes(movPath), 4), QByteArrayLiteral("ftyp"));
+        QCOMPARE(player.exportStatusMessage(),
+                 QStringLiteral("Exported 3 frames to %1.").arg(movPath));
+        player.dispose();
     }
 
     void appSettingsRecordingListLimit()

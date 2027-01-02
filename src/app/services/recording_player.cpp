@@ -1,10 +1,12 @@
 #include "app/services/recording_player.h"
 
 #include <QFileInfo>
+#include <QMetaObject>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QtConcurrentRun>
 
+#include <cmath>
 #include <limits>
 
 namespace drishti {
@@ -23,6 +25,8 @@ RecordingPlayer::RecordingPlayer(const QString &filePath, QObject *parent)
     m_timer.setInterval(50);
     connect(&m_timer, &QTimer::timeout, this, &RecordingPlayer::onTimerTick);
     connect(&m_decoder, &QFutureWatcher<QImage>::finished, this, &RecordingPlayer::onDecodeFinished);
+    connect(&m_exporter, &QFutureWatcher<RecordingExportResult>::finished, this,
+            &RecordingPlayer::onExportFinished);
 
     m_open = m_recording.open(filePath, &m_error);
     if (!m_open) {
@@ -162,6 +166,161 @@ void RecordingPlayer::dispose()
     }
     if (m_decoder.isRunning()) {
         m_decoder.waitForFinished();
+    }
+    if (m_exportCanceled) {
+        m_exportCanceled->store(true);
+    }
+    if (m_exporter.isRunning()) {
+        m_exporter.waitForFinished();
+    }
+}
+
+QStringList RecordingPlayer::exportResolutionOptions()
+{
+    return {QStringLiteral("Original"), QStringLiteral("1920 px"), QStringLiteral("1280 px"),
+            QStringLiteral("720 px")};
+}
+
+void RecordingPlayer::setSelectedExportResolution(const QString &resolution)
+{
+    const QString trimmed = resolution.trimmed();
+    m_selectedExportResolution = exportResolutionOptions().contains(trimmed) ? trimmed
+                                                                             : QStringLiteral("Original");
+}
+
+RecordingExportOptions RecordingPlayer::currentExportOptions() const
+{
+    RecordingExportOptions options;
+    if (m_selectedExportResolution == QLatin1String("1920 px")) {
+        options.maxDimension = 1920;
+    } else if (m_selectedExportResolution == QLatin1String("1280 px")) {
+        options.maxDimension = 1280;
+    } else if (m_selectedExportResolution == QLatin1String("720 px")) {
+        options.maxDimension = 720;
+    } else {
+        options.maxDimension = 0;
+    }
+    return options;
+}
+
+QString RecordingPlayer::exportButtonText() const
+{
+    return m_exporting ? tr("Exporting...") : tr("Export AVI");
+}
+
+QString RecordingPlayer::exportMovButtonText() const
+{
+    return m_exporting ? tr("Exporting...") : tr("Export MOV");
+}
+
+void RecordingPlayer::exportAvi(const QString &outputPath)
+{
+    startExport(false, outputPath);
+}
+
+void RecordingPlayer::exportMov(const QString &outputPath)
+{
+    startExport(true, outputPath);
+}
+
+void RecordingPlayer::cancelExport()
+{
+    if (m_exporting && m_exportCanceled) {
+        m_exportCanceled->store(true);
+    }
+}
+
+void RecordingPlayer::reportExportError(const QString &message)
+{
+    if (m_disposed) {
+        return;
+    }
+    setExportStatus(message, false, true);
+}
+
+void RecordingPlayer::startExport(bool mov, const QString &outputPath)
+{
+    if (m_disposed) {
+        m_lastExportResult = RecordingExportResult::fail(tr("The recording window is closed."));
+        return;
+    }
+    if (m_exporting) {
+        m_lastExportResult = RecordingExportResult::fail(tr("An export is already in progress."));
+        return;
+    }
+    const RecordingExportOptions options = currentExportOptions();
+    const SessionRecordingFile recording = m_recording;
+    const auto cancelFlag = std::make_shared<std::atomic_bool>(false);
+    m_exportCanceled = cancelFlag;
+    m_lastExportResult = RecordingExportResult();
+    m_exportProgressPercent = 0;
+    m_exporting = true;
+    setExportStatus(QString(), false, false);
+    emit exportingChanged(true);
+    emit exportProgressChanged(0);
+    m_exporter.setFuture(QtConcurrent::run([this, recording, mov, outputPath, options, cancelFlag]() {
+        const auto progress = [this](double value) {
+            const int percent = qBound(0, static_cast<int>(std::lround(value)), 100);
+            QMetaObject::invokeMethod(
+                this,
+                [this, percent]() {
+                    if (m_disposed || !m_exporting || m_exportProgressPercent == percent) {
+                        return;
+                    }
+                    m_exportProgressPercent = percent;
+                    emit exportProgressChanged(percent);
+                },
+                Qt::QueuedConnection);
+        };
+        const auto isCanceled = [cancelFlag]() { return cancelFlag->load(); };
+        if (mov) {
+            return RecordingMovExporter::exportRecording(recording, outputPath, options, progress,
+                                                         isCanceled);
+        }
+        return RecordingAviExporter::exportRecording(recording, outputPath, progress, isCanceled);
+    }));
+}
+
+void RecordingPlayer::onExportFinished()
+{
+    if (!m_exporting) {
+        return;
+    }
+    m_lastExportResult = m_exporter.result();
+    m_exporting = false;
+    m_exportCanceled.reset();
+    if (m_disposed) {
+        return;
+    }
+    if (m_lastExportResult.success) {
+        if (m_exportProgressPercent != 100) {
+            m_exportProgressPercent = 100;
+            emit exportProgressChanged(100);
+        }
+        setExportStatus(tr("Exported %1 frames to %2.")
+                            .arg(m_lastExportResult.frameCount)
+                            .arg(m_lastExportResult.outputPath),
+                        true, false);
+    } else if (m_lastExportResult.canceled) {
+        setExportStatus(tr("Export canceled."), false, false);
+    } else {
+        const QString detail = m_lastExportResult.errorMessage.isEmpty()
+            ? tr("unknown error")
+            : m_lastExportResult.errorMessage;
+        setExportStatus(tr("Export failed: %1").arg(detail), false, true);
+    }
+    emit exportingChanged(false);
+    emit exportFinished();
+}
+
+void RecordingPlayer::setExportStatus(const QString &message, bool success, bool error,
+                                      bool emitChange)
+{
+    m_exportStatusMessage = message;
+    m_exportStatusSuccess = success;
+    m_exportStatusError = error;
+    if (emitChange) {
+        emit exportStatusChanged();
     }
 }
 
