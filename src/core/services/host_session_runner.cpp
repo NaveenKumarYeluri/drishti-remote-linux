@@ -932,60 +932,162 @@ void HostSessionRunner::pruneOldPartials()
     }
 }
 
+void HostSessionRunner::sendFileError(const QString &transferId, const QString &message)
+{
+    if (!m_session || m_session->isClosed()) {
+        return;
+    }
+    ControlMessage err;
+    err.type = QString::fromLatin1(ControlTypes::kFileError);
+    err.transferId = transferId;
+    err.message = message;
+    m_session->sendControl(err);
+}
+
+void HostSessionRunner::clearPendingIncomingOffer(bool cancelPrompt)
+{
+    if (!m_pendingOffer.active && !m_pendingOffer.prompt && !m_pendingOffer.timer) {
+        return;
+    }
+    const PendingIncomingOffer pending = std::move(m_pendingOffer);
+    m_pendingOffer = PendingIncomingOffer {};
+    if (pending.timer) {
+        pending.timer->stop();
+        pending.timer->deleteLater();
+    }
+    if (pending.prompt) {
+        if (cancelPrompt && !pending.prompt->isCompleted()) {
+            pending.prompt->cancel();
+        }
+        pending.prompt->deleteLater();
+    }
+}
+
+void HostSessionRunner::setAutoAcceptFiles(bool autoAccept)
+{
+    m_options.autoAcceptFiles = autoAccept;
+}
+
 void HostSessionRunner::handleFileStart(const ControlMessage &msg)
 {
     if (!m_session) {
         return;
     }
-    auto sendError = [this, &msg](const QString &message) {
-        ControlMessage err;
-        err.type = QString::fromLatin1(ControlTypes::kFileError);
-        err.transferId = msg.transferId;
-        err.message = message;
-        m_session->sendControl(err);
-    };
-
-    if (m_incoming.active) {
-        sendError(QStringLiteral("Another file transfer is already active."));
-        return;
-    }
     const QString transferId = canonicalGuid(msg.transferId);
     if (transferId.isEmpty()) {
-        sendError(QStringLiteral("Invalid transfer ID."));
+        sendFileError(msg.transferId, QStringLiteral("Invalid transfer ID."));
+        return;
+    }
+    if (m_incoming.active || m_pendingOffer.active) {
+        sendFileError(transferId, QStringLiteral("Another file transfer is already in progress on the host."));
         return;
     }
     const QString fileName = FileTransferRules::sanitizeFileName(msg.fileName);
     if (fileName.isEmpty()) {
-        sendError(QStringLiteral("Invalid file name."));
+        sendFileError(transferId, QStringLiteral("Invalid file name."));
         return;
     }
     if (msg.fileSize < 0 || msg.fileSize > FileTransferRules::kMaxFileSize) {
-        sendError(QStringLiteral("File exceeds the 2 GiB transfer limit."));
+        sendFileError(transferId, QStringLiteral("File exceeds the 2 GiB transfer limit."));
         return;
     }
     const bool clipboardBatch = !msg.clipboardGroup.trimmed().isEmpty();
     const QString groupKey = clipboardBatch ? guidKey(msg.clipboardGroup) : QString();
     if (clipboardBatch) {
         if (msg.fileSize > ClipboardRules::kMaxFileBytes) {
-            sendError(QStringLiteral("Clipboard files are limited to 16 MiB per file."));
+            sendFileError(transferId, QStringLiteral("Clipboard files are limited to 16 MiB per file."));
             return;
         }
         const GroupTotals totals = m_groupTotals.value(groupKey);
         if (totals.count + 1 > ClipboardRules::kMaxFiles
             || totals.bytes + msg.fileSize > ClipboardRules::kMaxFilesTotalBytes) {
-            sendError(QStringLiteral("Clipboard file batch exceeds its limit."));
+            sendFileError(transferId, QStringLiteral("Clipboard file batch exceeds its limit."));
             return;
         }
     }
     const QString resumeKey = msg.resumeKey.trimmed();
     if (!resumeKey.isEmpty() && !isHex64(resumeKey)) {
-        sendError(QStringLiteral("Invalid resume key."));
+        sendFileError(transferId, QStringLiteral("Invalid resume key."));
         return;
     }
 
+    // Clipboard copied-file batches always sync automatically. Regular controller file offers
+    // ask the host unless auto-accept is enabled or was granted for the rest of this session.
+    if (!clipboardBatch && !m_options.autoAcceptFiles && !m_sessionAutoAcceptFiles) {
+        qint64 resumeOffset = 0;
+        if (!resumeKey.isEmpty()) {
+            const QString partialPath = QDir(partialDirectory()).filePath(resumeKey.toLower()
+                                                                          + QStringLiteral(".part"));
+            const QFileInfo info(partialPath);
+            if (info.exists() && info.isFile() && info.size() <= msg.fileSize) {
+                resumeOffset = info.size();
+            }
+        }
+        const QDateTime expiresAt = QDateTime::currentDateTimeUtc().addMSecs(60000);
+        auto *prompt = new HostFileOfferPrompt(m_context.controllerName, transferId, fileName, msg.fileSize,
+                                               resumeOffset, expiresAt, this);
+        auto *timer = new QTimer(this);
+        timer->setSingleShot(true);
+        m_pendingOffer.active = true;
+        m_pendingOffer.transferId = transferId;
+        m_pendingOffer.fileName = fileName;
+        m_pendingOffer.expectedSize = msg.fileSize;
+        m_pendingOffer.resumeKey = resumeKey.toLower();
+        m_pendingOffer.prompt = prompt;
+        m_pendingOffer.timer = timer;
+        connect(timer, &QTimer::timeout, prompt, &HostFileOfferPrompt::expire);
+        connect(prompt, &HostFileOfferPrompt::decided, this, [this, prompt](bool accepted) {
+            if (!m_pendingOffer.active || m_pendingOffer.prompt != prompt) {
+                return;
+            }
+            const PendingIncomingOffer pending = std::move(m_pendingOffer);
+            m_pendingOffer = PendingIncomingOffer {};
+            const bool timedOut = prompt->timedOut();
+            const bool autoAcceptForSession = prompt->autoAcceptForSession();
+            if (pending.timer) {
+                pending.timer->stop();
+                pending.timer->deleteLater();
+            }
+            prompt->deleteLater();
+            if (m_closed || !m_session || m_session->isClosed()) {
+                return;
+            }
+            if (accepted) {
+                if (autoAcceptForSession) {
+                    m_sessionAutoAcceptFiles = true;
+                }
+                beginIncomingFile(pending.transferId, pending.fileName, pending.expectedSize,
+                                  pending.resumeKey, false, QString(), false);
+            } else {
+                sendFileError(pending.transferId,
+                              timedOut ? QStringLiteral("The file offer timed out.")
+                                       : QStringLiteral("The file transfer was declined."));
+            }
+        });
+        timer->start(60000);
+        emit fileOfferRequested(prompt);
+        return;
+    }
+
+    beginIncomingFile(transferId, fileName, msg.fileSize, resumeKey.toLower(), clipboardBatch, groupKey,
+                      msg.clipboardLast);
+}
+
+void HostSessionRunner::beginIncomingFile(const QString &transferId, const QString &fileName,
+                                          qint64 fileSize, const QString &resumeKey, bool clipboardBatch,
+                                          const QString &clipboardGroup, bool clipboardLast)
+{
+    if (!m_session || m_closed) {
+        return;
+    }
+    if (m_incoming.active) {
+        sendFileError(transferId, QStringLiteral("Another file transfer is already in progress on the host."));
+        return;
+    }
+    const QString resumeKeyNormalized = resumeKey.trimmed().toLower();
     const QString receiveDir = receiveDirectory();
     if (!QDir().mkpath(receiveDir)) {
-        sendError(QStringLiteral("Could not create the receive folder."));
+        sendFileError(transferId, QStringLiteral("Could not create the receive folder."));
         return;
     }
     pruneOldPartials();
@@ -994,19 +1096,19 @@ void HostSessionRunner::handleFileStart(const ControlMessage &msg)
     incoming.active = true;
     incoming.transferId = transferId;
     incoming.fileName = fileName;
-    incoming.expectedSize = msg.fileSize;
-    incoming.resumable = !resumeKey.isEmpty();
-    incoming.resumeKey = resumeKey.toLower();
+    incoming.expectedSize = fileSize;
+    incoming.resumable = !resumeKeyNormalized.isEmpty();
+    incoming.resumeKey = resumeKeyNormalized;
     incoming.clipboardBatch = clipboardBatch;
-    incoming.clipboardGroup = groupKey;
-    incoming.clipboardLast = msg.clipboardLast;
+    incoming.clipboardGroup = clipboardGroup;
+    incoming.clipboardLast = clipboardLast;
     incoming.groupCounted = clipboardBatch;
     incoming.bytesWritten = 0;
 
     if (incoming.resumable) {
         const QString partialDir = partialDirectory();
         if (!QDir().mkpath(partialDir)) {
-            sendError(QStringLiteral("Could not create the partials folder."));
+            sendFileError(transferId, QStringLiteral("Could not create the partials folder."));
             return;
         }
         incoming.partialPath = QDir(partialDir).filePath(incoming.resumeKey + QStringLiteral(".part"));
@@ -1014,13 +1116,13 @@ void HostSessionRunner::handleFileStart(const ControlMessage &msg)
         const QFileInfo partialInfo(incoming.partialPath);
         if (partialInfo.exists() && partialInfo.isFile() && partialInfo.size() <= incoming.expectedSize) {
             if (!incoming.file->open(QIODevice::ReadWrite)) {
-                sendError(QStringLiteral("Could not open the staged partial."));
+                sendFileError(transferId, QStringLiteral("Could not open the staged partial."));
                 return;
             }
             incoming.bytesWritten = incoming.file->size();
             if (!incoming.file->seek(incoming.bytesWritten)) {
                 incoming.file->close();
-                sendError(QStringLiteral("Could not seek the staged partial."));
+                sendFileError(transferId, QStringLiteral("Could not seek the staged partial."));
                 return;
             }
         } else {
@@ -1028,7 +1130,7 @@ void HostSessionRunner::handleFileStart(const ControlMessage &msg)
                 QFile::remove(incoming.partialPath);
             }
             if (!incoming.file->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-                sendError(QStringLiteral("Could not create the staged partial."));
+                sendFileError(transferId, QStringLiteral("Could not create the staged partial."));
                 return;
             }
             incoming.bytesWritten = 0;
@@ -1038,17 +1140,17 @@ void HostSessionRunner::handleFileStart(const ControlMessage &msg)
         incoming.finalTargetPath = uniqueFinalPath(receiveDir, fileName);
         incoming.file = std::make_unique<QFile>(incoming.finalTargetPath);
         if (!incoming.file->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            sendError(QStringLiteral("Could not create the destination file."));
+            sendFileError(transferId, QStringLiteral("Could not create the destination file."));
             return;
         }
         incoming.bytesWritten = 0;
     }
 
     if (clipboardBatch) {
-        GroupTotals totals = m_groupTotals.value(groupKey);
+        GroupTotals totals = m_groupTotals.value(clipboardGroup);
         totals.count++;
         totals.bytes += incoming.expectedSize;
-        m_groupTotals.insert(groupKey, totals);
+        m_groupTotals.insert(clipboardGroup, totals);
     }
     m_incoming = std::move(incoming);
 
@@ -1233,6 +1335,7 @@ void HostSessionRunner::onSessionClosed(const QString &reason)
     if (m_audioTimer) {
         m_audioTimer->stop();
     }
+    clearPendingIncomingOffer(true);
     stopAudioCapture();
     if (m_options.input && !m_context.viewOnly) {
         m_options.input->releaseAll();

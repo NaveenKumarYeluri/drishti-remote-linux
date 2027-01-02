@@ -63,6 +63,8 @@ struct AppSettings {
     bool enableLanDiscovery = true;
     bool enableP2P = true;
     bool shareAudio = false;
+    /// When false (default), regular controller file offers wait for host approval.
+    bool autoAcceptFiles = false;
     int directPort = kDefaultDirectPort;
     bool unattendedEnabled = false;
     QString unattendedSalt;

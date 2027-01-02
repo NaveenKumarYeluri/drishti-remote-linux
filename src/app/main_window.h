@@ -28,6 +28,7 @@ class Chip;
 class ControllerService;
 class ConsentPrompt;
 class HostChatDialog;
+class HostFileOfferPrompt;
 class HostService;
 class LinuxClipboard;
 class LocalRelayManager;
@@ -103,6 +104,7 @@ private:
     void prefillDirectTarget(const QString &address);
     void openHostChat(const ActiveHostSession &session);
     void requestConsent(ConsentPrompt *prompt);
+    void requestFileOffer(HostFileOfferPrompt *prompt);
     void refreshAddressBook();
     void updateRelayHint();
     void refreshHistory();
@@ -212,6 +214,7 @@ private:
     QCheckBox *m_enableLanDiscovery = nullptr;
     QCheckBox *m_enableP2P = nullptr;
     QCheckBox *m_shareAudio = nullptr;
+    QCheckBox *m_autoAcceptFiles = nullptr;
     QCheckBox *m_startAtLogin = nullptr;
     QCheckBox *m_autoCheckUpdates = nullptr;
     QComboBox *m_updateFrequency = nullptr;

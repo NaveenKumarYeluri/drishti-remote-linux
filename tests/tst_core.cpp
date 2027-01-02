@@ -54,6 +54,7 @@
 
 #include <QBuffer>
 #include <QColor>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QTimeZone>
 #include <QDir>
@@ -740,6 +741,7 @@ private slots:
         qRegisterMetaType<drishti::ActiveHostSession>("drishti::ActiveHostSession");
         qRegisterMetaType<drishti::HostFileOffer>("drishti::HostFileOffer");
         qRegisterMetaType<drishti::ConsentPrompt *>("drishti::ConsentPrompt*");
+        qRegisterMetaType<drishti::HostFileOfferPrompt *>("drishti::HostFileOfferPrompt*");
     }
 
     void endpointParser()
@@ -1923,6 +1925,7 @@ private slots:
         hostOptions.input = &input;
         hostOptions.clipboard = &clipboard;
         hostOptions.receivedFilesDirectory = tempDir.filePath(QStringLiteral("received"));
+        hostOptions.autoAcceptFiles = true;
         hostOptions.defaultMaxFps = 30;
         int audioFactoryCalls = 0;
         hostOptions.audioCaptureFactory = [&audioFactoryCalls]() -> IAudioCapture * {
@@ -2439,6 +2442,175 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(failedSpy.count() >= 1, 5000);
         QVERIFY(!rejected.isConnected());
         QCOMPARE(failedSpy.last().at(0).toString(), QStringLiteral("unattended_disabled"));
+        host.stop();
+    }
+
+    void hostFileOfferPromptsAndSessionAutoAccept()
+    {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const int port = probe.serverPort();
+        probe.close();
+
+        FakeScreen screen;
+        FakeInput input;
+        FakeClipboard clipboard;
+        HostOptions hostOptions;
+        hostOptions.deviceId = QStringLiteral("123456789");
+        hostOptions.displayName = QStringLiteral("Meera-PC");
+        hostOptions.directPort = port;
+        hostOptions.listenAddress = QStringLiteral("127.0.0.1");
+        hostOptions.enableRelay = false;
+        hostOptions.enableLanDiscovery = false;
+        hostOptions.enableP2P = false;
+        hostOptions.allowIncoming = true;
+        hostOptions.allowAttended = true;
+        hostOptions.screen = &screen;
+        hostOptions.input = &input;
+        hostOptions.clipboard = &clipboard;
+        hostOptions.receivedFilesDirectory = tempDir.filePath(QStringLiteral("received"));
+
+        HostService host(hostOptions);
+        connect(&host, &HostService::consentRequested, this, [](ConsentPrompt *prompt) {
+            QTimer::singleShot(5, prompt, &ConsentPrompt::allow);
+        });
+        QList<QPointer<HostFileOfferPrompt>> prompts;
+        connect(&host, &HostService::fileOfferRequested, this,
+                [&prompts](HostFileOfferPrompt *prompt) {
+                    prompts.append(QPointer<HostFileOfferPrompt>(prompt));
+                });
+        QSignalSpy receivedSpy(&host, &HostService::sessionFileReceived);
+        host.start();
+        QVERIFY(host.status().directListening);
+
+        ControllerOptions controllerOptions;
+        controllerOptions.controllerName = QStringLiteral("Aarav-Laptop");
+        controllerOptions.enableP2P = false;
+        ControllerService controller(controllerOptions);
+        controller.connectDirect(QStringLiteral("127.0.0.1"), port, host.securityCode(),
+                                 QStringLiteral("code"), false);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.isConnected(), 5000);
+        QSignalSpy finishedSpy(&controller, &ControllerService::fileSendFinished);
+        QString error;
+
+        const QString fileA = tempDir.filePath(QStringLiteral("Aarav-notes.txt"));
+        const QByteArray contentA(5000, 'a');
+        QVERIFY(writeFileBytes(fileA, contentA));
+
+        // Declining a regular file offer sends a clear error and saves nothing.
+        QVERIFY2(controller.sendFile(fileA, &error), qPrintable(error));
+        QTRY_COMPARE_WITH_TIMEOUT(prompts.size(), 1, 3000);
+        HostFileOfferPrompt *declined = prompts.at(0).data();
+        QVERIFY(declined);
+        QCOMPARE(declined->controllerName(), QStringLiteral("Aarav-Laptop"));
+        QCOMPARE(declined->fileName(), QStringLiteral("Aarav-notes.txt"));
+        QCOMPARE(declined->fileSize(), qint64(5000));
+        QCOMPARE(declined->resumeOffset(), qint64(0));
+        QVERIFY(!declined->isResume());
+        QVERIFY(!declined->isCompleted());
+        QVERIFY(declined->expiresAtUtc().isValid());
+        declined->decline();
+        QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 1, 3000);
+        QCOMPARE(finishedSpy.last().at(1).toBool(), false);
+        QCOMPARE(finishedSpy.last().at(2).toString(), QStringLiteral("The file transfer was declined."));
+        QCOMPARE(receivedSpy.count(), 0);
+        QVERIFY(!QDir(hostOptions.receivedFilesDirectory)
+                     .exists(QStringLiteral(".drishti-partials")));
+
+        // Enabling auto-accept on a running host skips the prompt for new offers, and turning
+        // it back off restores prompting for the same active session.
+        hostOptions.autoAcceptFiles = true;
+        host.updateOptions(hostOptions);
+        QVERIFY2(controller.sendFile(fileA, &error), qPrintable(error));
+        QTRY_COMPARE_WITH_TIMEOUT(receivedSpy.count(), 1, 5000);
+        QCOMPARE(prompts.size(), 1);
+        const QString savedAuto = receivedSpy.at(0).at(1).toString();
+        QCOMPARE(readFileBytes(savedAuto), contentA);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.isFileSendActive(), 3000);
+        hostOptions.autoAcceptFiles = false;
+        host.updateOptions(hostOptions);
+
+        // Expiring a pending offer reports the timeout and saves nothing.
+        QVERIFY2(controller.sendFile(fileA, &error), qPrintable(error));
+        QTRY_COMPARE_WITH_TIMEOUT(prompts.size(), 2, 3000);
+        HostFileOfferPrompt *expired = prompts.at(1).data();
+        QVERIFY(expired);
+        expired->expire();
+        QTRY_COMPARE_WITH_TIMEOUT(finishedSpy.count(), 3, 3000);
+        QCOMPARE(finishedSpy.last().at(1).toBool(), false);
+        QCOMPARE(finishedSpy.last().at(2).toString(), QStringLiteral("The file offer timed out."));
+        QCOMPARE(receivedSpy.count(), 1);
+
+        // Accepting saves the full file into the receive folder.
+        QVERIFY2(controller.sendFile(fileA, &error), qPrintable(error));
+        QTRY_COMPARE_WITH_TIMEOUT(prompts.size(), 3, 3000);
+        HostFileOfferPrompt *accepted = prompts.at(2).data();
+        QVERIFY(accepted);
+        accepted->accept(false);
+        QTRY_COMPARE_WITH_TIMEOUT(receivedSpy.count(), 2, 5000);
+        const QString savedA = receivedSpy.at(1).at(1).toString();
+        QVERIFY(QFileInfo(savedA).fileName().contains(QStringLiteral("Aarav-notes")));
+        QCOMPARE(readFileBytes(savedA), contentA);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.isFileSendActive(), 3000);
+
+        // Clipboard copied-file batches bypass the prompt even with auto-accept off.
+        const QString clipFile = tempDir.filePath(QStringLiteral("Chitra-clip.txt"));
+        const QByteArray clipContent(1500, 'c');
+        QVERIFY(writeFileBytes(clipFile, clipContent));
+        QVERIFY2(controller.sendClipboardFiles({clipFile}, &error), qPrintable(error));
+        const QString expectedClipPath = QDir(hostOptions.receivedFilesDirectory)
+                                             .filePath(QStringLiteral("Chitra-clip.txt"));
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(expectedClipPath), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(clipboard.files(), QStringList{expectedClipPath}, 3000);
+        QCOMPARE(readFileBytes(expectedClipPath), clipContent);
+        QCOMPARE(prompts.size(), 3);
+        QCOMPARE(receivedSpy.count(), 2);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.isFileSendActive(), 3000);
+
+        // A staged partial is detected and reported as a resume offset.
+        const QString fileB = tempDir.filePath(QStringLiteral("Ananya-report.bin"));
+        QByteArray contentB;
+        contentB.reserve(90000);
+        for (int i = 0; i < 90000; ++i) {
+            contentB.append(static_cast<char>('B' + (i % 7)));
+        }
+        QVERIFY(writeFileBytes(fileB, contentB));
+        const QString resumeKey = QString::fromLatin1(
+            QCryptographicHash::hash(contentB, QCryptographicHash::Sha256).toHex());
+        const QString partialDir = QDir(hostOptions.receivedFilesDirectory)
+                                       .filePath(QStringLiteral(".drishti-partials"));
+        QVERIFY(QDir().mkpath(partialDir));
+        QVERIFY(writeFileBytes(QDir(partialDir).filePath(resumeKey + QStringLiteral(".part")),
+                               contentB.left(1000)));
+        QVERIFY2(controller.sendFile(fileB, &error), qPrintable(error));
+        QTRY_COMPARE_WITH_TIMEOUT(prompts.size(), 4, 3000);
+        HostFileOfferPrompt *resumed = prompts.at(3).data();
+        QVERIFY(resumed);
+        QCOMPARE(resumed->fileName(), QStringLiteral("Ananya-report.bin"));
+        QCOMPARE(resumed->resumeOffset(), qint64(1000));
+        QVERIFY(resumed->isResume());
+        resumed->accept(true);
+        QTRY_COMPARE_WITH_TIMEOUT(receivedSpy.count(), 3, 5000);
+        const QString savedB = receivedSpy.at(2).at(1).toString();
+        QCOMPARE(QFileInfo(savedB).size(), qint64(contentB.size()));
+        QCOMPARE(readFileBytes(savedB), contentB);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.isFileSendActive(), 3000);
+
+        // Auto-accept for the session trusts later regular files from this controller.
+        const QString fileD = tempDir.filePath(QStringLiteral("Dhruv-plan.txt"));
+        const QByteArray contentD(2400, 'd');
+        QVERIFY(writeFileBytes(fileD, contentD));
+        QVERIFY2(controller.sendFile(fileD, &error), qPrintable(error));
+        QTRY_COMPARE_WITH_TIMEOUT(receivedSpy.count(), 4, 5000);
+        QCOMPARE(prompts.size(), 4);
+        const QString savedD = receivedSpy.at(3).at(1).toString();
+        QCOMPARE(readFileBytes(savedD), contentD);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.isFileSendActive(), 3000);
+
+        controller.disconnectFromHost();
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.isConnected(), 3000);
         host.stop();
     }
 
@@ -4115,6 +4287,7 @@ private slots:
         settings.updateCustomDays = 3;
         settings.updateIncludePrereleases = true;
         settings.autoDownloadUpdates = true;
+        settings.autoAcceptFiles = true;
         settings.skippedUpdateVersion = QStringLiteral("2.0.0");
         const QDateTime checked(QDate(2027, 1, 2), QTime(3, 4, 5), QTimeZone::utc());
         settings.lastUpdateCheckUtc = checked;
@@ -4125,6 +4298,7 @@ private slots:
         QVERIFY(raw.contains("\"updateCustomDays\": 3"));
         QVERIFY(raw.contains("\"updateIncludePrereleases\": true"));
         QVERIFY(raw.contains("\"autoDownloadUpdates\": true"));
+        QVERIFY(raw.contains("\"autoAcceptFiles\": true"));
         QVERIFY(raw.contains("\"startWithWindows\": true"));
         QVERIFY(raw.contains("\"skippedUpdateVersion\": \"2.0.0\""));
         QVERIFY(raw.contains("\"lastUpdateCheckUtc\""));
@@ -4135,6 +4309,7 @@ private slots:
         QCOMPARE(loaded.updateCustomDays, 3);
         QVERIFY(loaded.updateIncludePrereleases);
         QVERIFY(loaded.autoDownloadUpdates);
+        QVERIFY(loaded.autoAcceptFiles);
         QCOMPARE(loaded.skippedUpdateVersion, QStringLiteral("2.0.0"));
         QCOMPARE(loaded.lastUpdateCheckUtc.toUTC(), checked);
     }

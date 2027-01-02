@@ -13,6 +13,7 @@
 #include "core/transport/tcp_transport.h"
 
 #include <QDateTime>
+#include <QMetaMethod>
 #include <QPointer>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -67,6 +68,7 @@ void HostService::updateOptions(const HostOptions &options)
         || options.shareAudio != m_options.shareAudio
         || options.displayName != m_options.displayName
         || options.forceViewOnly != m_options.forceViewOnly;
+    const bool autoAcceptChanged = options.autoAcceptFiles != m_options.autoAcceptFiles;
     m_options = options;
     if (!m_options.hasUnattendedVerifier && m_options.unattendedVerifier.isValid()) {
         m_options.hasUnattendedVerifier = true;
@@ -75,6 +77,14 @@ void HostService::updateOptions(const HostOptions &options)
         stop();
         start();
         return;
+    }
+    if (autoAcceptChanged) {
+        const auto runners = m_runners;
+        for (HostSessionRunner *runner : runners) {
+            if (runner) {
+                runner->setAutoAcceptFiles(m_options.autoAcceptFiles);
+            }
+        }
     }
     if (wasRunning) {
         emit statusChanged();
@@ -509,6 +519,17 @@ void HostService::startRunner(const HostHandshakeResult &result, TransportKind k
     connect(runner, &HostSessionRunner::fileProgress, this, &HostService::sessionFileProgress);
     connect(runner, &HostSessionRunner::hostFileSendFinished, this,
             &HostService::sessionHostFileSendFinished);
+    connect(runner, &HostSessionRunner::fileOfferRequested, this,
+            [this](HostFileOfferPrompt *prompt) {
+                if (!prompt) {
+                    return;
+                }
+                if (!isSignalConnected(QMetaMethod::fromSignal(&HostService::fileOfferRequested))) {
+                    prompt->decline();
+                    return;
+                }
+                emit fileOfferRequested(prompt);
+            });
     connect(runner, &HostSessionRunner::notice, this, &HostService::sessionNotice);
 
     emit sessionAdded(active);

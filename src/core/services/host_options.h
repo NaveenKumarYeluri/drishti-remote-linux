@@ -33,6 +33,8 @@ struct HostOptions {
     bool enableP2P = true;
     int p2pTimeoutMs = 3000;
     bool shareAudio = false;
+    /// When false (default), regular files offered by controllers wait for host approval.
+    bool autoAcceptFiles = false;
     int directPort = 47821;
     QString listenAddress = QStringLiteral("0.0.0.0");
     SrpVerifier unattendedVerifier;
@@ -129,6 +131,48 @@ private:
     bool m_completed = false;
 };
 
+/// Pending approval for a regular file offered by a controller to the host.
+class HostFileOfferPrompt : public QObject {
+    Q_OBJECT
+
+public:
+    HostFileOfferPrompt(const QString &controllerName, const QString &transferId,
+                        const QString &fileName, qint64 fileSize, qint64 resumeOffset,
+                        const QDateTime &expiresAtUtc, QObject *parent = nullptr);
+
+    QString controllerName() const { return m_controllerName; }
+    QString transferId() const { return m_transferId; }
+    QString fileName() const { return m_fileName; }
+    qint64 fileSize() const { return m_fileSize; }
+    qint64 resumeOffset() const { return m_resumeOffset; }
+    bool isResume() const { return m_resumeOffset > 0; }
+    QDateTime expiresAtUtc() const { return m_expiresAtUtc; }
+    bool autoAcceptForSession() const { return m_autoAcceptForSession; }
+    bool isCompleted() const { return m_completed; }
+    bool timedOut() const { return m_timedOut; }
+
+    void accept(bool autoAcceptForSession = false);
+    void decline();
+    void expire();
+    void cancel();
+
+signals:
+    void decided(bool accepted);
+
+private:
+    void complete(bool accepted, bool timedOut);
+
+    QString m_controllerName;
+    QString m_transferId;
+    QString m_fileName;
+    qint64 m_fileSize = 0;
+    qint64 m_resumeOffset = 0;
+    QDateTime m_expiresAtUtc;
+    bool m_autoAcceptForSession = false;
+    bool m_completed = false;
+    bool m_timedOut = false;
+};
+
 struct HostFileOffer {
     QString sessionId;
     QString transferId;
@@ -160,3 +204,4 @@ QString defaultReceivedFilesDirectory();
 Q_DECLARE_METATYPE(drishti::ActiveHostSession)
 Q_DECLARE_METATYPE(drishti::HostFileOffer)
 Q_DECLARE_METATYPE(drishti::ConsentPrompt *)
+Q_DECLARE_METATYPE(drishti::HostFileOfferPrompt *)

@@ -51,6 +51,9 @@ signals:
     void codeChanged(const QString &formattedCode);
     void consentRequested(drishti::ConsentPrompt *prompt);
     void consentResolved(drishti::ConsentPrompt *prompt);
+    /// Emitted when a controller offers a regular file and the host must accept or decline.
+    /// No connected handler declines the offer automatically.
+    void fileOfferRequested(drishti::HostFileOfferPrompt *prompt);
     void sessionAdded(const drishti::ActiveHostSession &session);
     void sessionRemoved(const QString &sessionId, const QString &reason);
     void sessionChatMessage(const QString &sessionId, const QString &text);

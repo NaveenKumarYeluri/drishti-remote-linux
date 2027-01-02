@@ -8,6 +8,7 @@
 #include <QFile>
 #include <QHash>
 #include <QObject>
+#include <QPointer>
 #include <QQueue>
 #include <QStringList>
 #include <QThreadPool>
@@ -46,6 +47,9 @@ public:
     bool sendFile(const QString &filePath, QString *error = nullptr);
     /// Sends an in-session chat message; returns false when invalid.
     bool sendChat(const QString &raw, QString *error = nullptr);
+    /// Updates the host's auto-accept preference for future controller file offers (active
+    /// sessions also honor it; a per-session auto-accept grant remains separate).
+    void setAutoAcceptFiles(bool autoAccept);
     void close();
 
     const HostSessionContext &context() const { return m_context; }
@@ -62,6 +66,7 @@ signals:
     void fileProgress(const QString &sessionId, const QString &transferId, qint64 bytes, qint64 total);
     void hostFileSendFinished(const QString &sessionId, const QString &fileName, bool ok,
                               const QString &message);
+    void fileOfferRequested(drishti::HostFileOfferPrompt *prompt);
     void notice(const QString &sessionId, const QString &message);
 
 private slots:
@@ -113,6 +118,16 @@ private:
         qint64 bytes = 0;
     };
 
+    struct PendingIncomingOffer {
+        bool active = false;
+        QString transferId;
+        QString fileName;
+        qint64 expectedSize = 0;
+        QString resumeKey;
+        QPointer<HostFileOfferPrompt> prompt;
+        QTimer *timer = nullptr;
+    };
+
     void sendSessionInfo();
     void refreshDisplaysIfChanged();
     void cancelCapture();
@@ -121,6 +136,11 @@ private:
     void handleControl(const ControlMessage &msg);
     void handleBinary(const SessionPacket &packet);
     void handleFileStart(const ControlMessage &msg);
+    void beginIncomingFile(const QString &transferId, const QString &fileName, qint64 fileSize,
+                           const QString &resumeKey, bool clipboardBatch, const QString &clipboardGroup,
+                           bool clipboardLast);
+    void sendFileError(const QString &transferId, const QString &message);
+    void clearPendingIncomingOffer(bool cancelPrompt);
     void handleFileComplete(const ControlMessage &msg);
     void handleFileCancel(const ControlMessage &msg);
     void handleFileChunk(const FileChunkPacket &chunk);
@@ -173,6 +193,8 @@ private:
     QString m_clipboardBatchGroup;
 
     IncomingFile m_incoming;
+    PendingIncomingOffer m_pendingOffer;
+    bool m_sessionAutoAcceptFiles = false;
     OutgoingFile m_outgoing;
     QStringList m_batchQueue;
     QString m_batchGroup;

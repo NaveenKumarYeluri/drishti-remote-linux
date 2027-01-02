@@ -73,4 +73,54 @@ void ConsentPrompt::complete(bool allowed, bool timedOut)
     emit decided(allowed);
 }
 
+// ---- HostFileOfferPrompt ----
+
+HostFileOfferPrompt::HostFileOfferPrompt(const QString &controllerName, const QString &transferId,
+                                         const QString &fileName, qint64 fileSize,
+                                         qint64 resumeOffset, const QDateTime &expiresAtUtc,
+                                         QObject *parent)
+    : QObject(parent)
+    , m_controllerName(controllerName)
+    , m_transferId(transferId)
+    , m_fileName(fileName)
+    , m_fileSize(fileSize)
+    , m_resumeOffset(resumeOffset)
+    , m_expiresAtUtc(expiresAtUtc)
+{
+}
+
+void HostFileOfferPrompt::accept(bool autoAcceptForSession)
+{
+    if (m_completed) {
+        return;
+    }
+    m_autoAcceptForSession = autoAcceptForSession;
+    complete(true, false);
+}
+
+void HostFileOfferPrompt::decline()
+{
+    complete(false, false);
+}
+
+void HostFileOfferPrompt::expire()
+{
+    complete(false, true);
+}
+
+void HostFileOfferPrompt::cancel()
+{
+    complete(false, false);
+}
+
+void HostFileOfferPrompt::complete(bool accepted, bool timedOut)
+{
+    if (m_completed) {
+        return;
+    }
+    m_completed = true;
+    m_timedOut = timedOut;
+    emit decided(accepted);
+}
+
 } // namespace drishti

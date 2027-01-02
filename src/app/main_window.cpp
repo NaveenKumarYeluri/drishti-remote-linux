@@ -4,6 +4,7 @@
 #include "core/protocol/guid.h"
 #include "core/services/controller_service.h"
 #include "core/services/host_service.h"
+#include "core/services/session_diagnostics.h"
 #include "core/storage/address_book.h"
 #include "core/storage/session_history.h"
 #include "core/transport/proxy_rules.h"
@@ -1131,6 +1132,10 @@ QWidget *MainWindow::createSettingsPage()
         tr("Stream this PC's speaker output to connected controllers (encrypted end-to-end; off by default; never recorded to disk)."),
         m_settings.shareAudio, tr("Share system audio"));
     m_shareAudio->setToolTip(tr("Share this PC's system audio with connected controllers"));
+    m_autoAcceptFiles = addToggleRow(
+        tr("Auto-accept files from controllers"),
+        tr("When off, each regular file sent by a controller asks Receive/Decline. Clipboard copied-file batches always sync automatically without a prompt."),
+        m_settings.autoAcceptFiles, tr("Auto-accept files from controllers"));
     networkLayout->addWidget(caption(
         tr("Hosting changes apply immediately while sharing is active. The relay URL also applies to outgoing connections."),
         networkCard));
@@ -1660,6 +1665,7 @@ void MainWindow::configureAndStartHost(IScreenCapture *screen, IInputSink *input
     options.input = controlAvailable ? input : nullptr;
     options.clipboard = m_clipboard;
     options.shareAudio = m_settings.shareAudio;
+    options.autoAcceptFiles = m_settings.autoAcceptFiles;
     options.audioCaptureFactory = []() -> IAudioCapture * { return new LinuxAudioCapture(); };
     options.version = QCoreApplication::applicationVersion();
     options.defaultMaxFps = 10;
@@ -1668,6 +1674,7 @@ void MainWindow::configureAndStartHost(IScreenCapture *screen, IInputSink *input
         m_host = new HostService(options, this);
         connect(m_host, &HostService::statusChanged, this, &MainWindow::refreshHosting);
         connect(m_host, &HostService::consentRequested, this, &MainWindow::requestConsent);
+        connect(m_host, &HostService::fileOfferRequested, this, &MainWindow::requestFileOffer);
         connect(m_host, &HostService::sessionUnreadChanged, this,
                 [this](const QString &, int) { refreshHostSessions(); });
         connect(m_host, &HostService::sessionAdded, this, [this](const ActiveHostSession &session) {
@@ -2259,6 +2266,98 @@ void MainWindow::requestConsent(ConsentPrompt *prompt)
     dialog->open();
 }
 
+void MainWindow::requestFileOffer(HostFileOfferPrompt *prompt)
+{
+    if (!prompt) {
+        return;
+    }
+    auto *dialog = new QMessageBox(QMessageBox::Question, tr("Incoming file"), QString(),
+                                   QMessageBox::Yes | QMessageBox::No, this);
+    dialog->setTextFormat(Qt::PlainText);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    const QString controller = prompt->controllerName().trimmed().isEmpty()
+        ? tr("Unknown controller")
+        : prompt->controllerName().trimmed();
+    dialog->setText(tr("%1 wants to send a file to this PC.").arg(controller));
+    dialog->button(QMessageBox::Yes)->setText(tr("Receive"));
+    dialog->button(QMessageBox::No)->setText(tr("Decline"));
+    dialog->setDefaultButton(QMessageBox::No);
+    dialog->setEscapeButton(QMessageBox::No);
+
+    auto *autoAccept = new QCheckBox(
+        tr("Auto-accept files from this controller for the rest of this session"), dialog);
+    dialog->setCheckBox(autoAccept);
+
+    const QPointer<HostFileOfferPrompt> pending(prompt);
+    const auto updateDetails = [dialog, pending] {
+        if (!pending) {
+            return;
+        }
+        const qint64 ms = QDateTime::currentDateTimeUtc().msecsTo(pending->expiresAtUtc());
+        const int seconds = static_cast<int>((qMax<qint64>(0, ms) + 999) / 1000);
+        QStringList lines;
+        lines.append(QStringLiteral("%1 · %2")
+                         .arg(pending->fileName(), SessionDiagnostics::formatBytes(pending->fileSize())));
+        if (pending->isResume() && pending->fileSize() > 0) {
+            const int percent = static_cast<int>(
+                static_cast<double>(pending->resumeOffset()) * 100.0 / static_cast<double>(pending->fileSize()));
+            lines.append(tr("Resuming at %1% (%2 already received).")
+                             .arg(percent)
+                             .arg(SessionDiagnostics::formatBytes(pending->resumeOffset())));
+        }
+        lines.append(tr("Regular files are saved in Downloads/DrishtiRemote. Clipboard copied-file batches still sync automatically."));
+        lines.append(seconds <= 0
+                         ? tr("The offer will be declined automatically.")
+                         : tr("Automatically declined in %1:%2")
+                               .arg(seconds / 60)
+                               .arg(seconds % 60, 2, 10, QLatin1Char('0')));
+        dialog->setInformativeText(lines.join(QLatin1Char('\n')));
+    };
+    connect(dialog, &QDialog::finished, dialog, [pending, autoAccept, updateDetails](int result) {
+        if (!pending || pending->isCompleted()) {
+            return;
+        }
+        if (result == QMessageBox::Yes) {
+            if (QDateTime::currentDateTimeUtc() < pending->expiresAtUtc()) {
+                pending->accept(autoAccept && autoAccept->isChecked());
+            } else {
+                pending->expire();
+            }
+        } else {
+            pending->decline();
+        }
+    });
+    connect(prompt, &HostFileOfferPrompt::decided, dialog, [dialog] {
+        if (dialog->isVisible()) {
+            dialog->reject();
+        }
+    });
+    connect(prompt, &QObject::destroyed, dialog, [dialog] {
+        if (dialog->isVisible()) {
+            dialog->reject();
+        }
+    });
+    auto *timer = new QTimer(dialog);
+    const auto refresh = [dialog, pending, updateDetails] {
+        if (!pending || pending->isCompleted()) {
+            dialog->reject();
+            return;
+        }
+        if (QDateTime::currentDateTimeUtc() >= pending->expiresAtUtc()) {
+            pending->expire();
+            return;
+        }
+        updateDetails();
+    };
+    connect(timer, &QTimer::timeout, dialog, refresh);
+    updateDetails();
+    timer->start(1000);
+    if (isMinimized()) {
+        showNormal();
+    }
+    dialog->open();
+}
+
 void MainWindow::refreshSettingsPage()
 {
     m_displayName->setText(m_settings.displayName);
@@ -2286,6 +2385,9 @@ void MainWindow::refreshSettingsPage()
     }
     if (m_shareAudio) {
         m_shareAudio->setChecked(m_settings.shareAudio);
+    }
+    if (m_autoAcceptFiles) {
+        m_autoAcceptFiles->setChecked(m_settings.autoAcceptFiles);
     }
     if (m_startAtLogin) {
         const QSignalBlocker blocker(m_startAtLogin);
@@ -2378,6 +2480,9 @@ void MainWindow::saveSettings()
         updated.enableP2P = m_enableP2P->isChecked();
     }
     updated.shareAudio = m_shareAudio && m_shareAudio->isChecked();
+    if (m_autoAcceptFiles) {
+        updated.autoAcceptFiles = m_autoAcceptFiles->isChecked();
+    }
     if (!autostartFailed) {
         updated.startWithWindows = startAtLogin;
     }

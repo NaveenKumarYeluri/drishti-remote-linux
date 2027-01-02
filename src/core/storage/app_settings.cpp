@@ -291,6 +291,7 @@ QJsonObject AppSettings::toJson() const
     obj[QStringLiteral("enableLanDiscovery")] = enableLanDiscovery;
     obj[QStringLiteral("enableP2P")] = enableP2P;
     obj[QStringLiteral("shareAudio")] = shareAudio;
+    obj[QStringLiteral("autoAcceptFiles")] = autoAcceptFiles;
     obj[QStringLiteral("directPort")] = directPort;
     obj[QStringLiteral("unattendedEnabled")] = unattendedEnabled;
     if (!unattendedSalt.isEmpty()) {
@@ -371,6 +372,7 @@ AppSettings AppSettings::fromJson(const QJsonObject &obj)
     s.enableLanDiscovery = obj.value(QStringLiteral("enableLanDiscovery")).toBool(true);
     s.enableP2P = obj.value(QStringLiteral("enableP2P")).toBool(true);
     s.shareAudio = obj.value(QStringLiteral("shareAudio")).toBool(false);
+    s.autoAcceptFiles = obj.value(QStringLiteral("autoAcceptFiles")).toBool(false);
     s.directPort = obj.value(QStringLiteral("directPort")).toInt(kDefaultDirectPort);
     s.unattendedEnabled = obj.value(QStringLiteral("unattendedEnabled")).toBool(false);
     s.unattendedSalt = obj.value(QStringLiteral("unattendedSalt")).toString();
