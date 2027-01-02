@@ -2,6 +2,7 @@
 
 #include "core/protocol/guid.h"
 #include "core/protocol/signaling.h"
+#include "core/transport/proxy_rules.h"
 
 #include <QTimer>
 #include <QUrlQuery>
@@ -144,7 +145,7 @@ void RelaySessionTransport::completeLocally(const QString &reason)
 
 RelayClient::RelayClient(const QString &relayUrl, RelayClientRole role, const QString &deviceId,
                          const QString &name, const QString &platform, const QString &version,
-                         bool supportsP2P, QObject *parent)
+                         bool supportsP2P, const QString &proxyUrl, QObject *parent)
     : QObject(parent)
     , m_role(role)
     , m_deviceId(deviceId.trimmed())
@@ -158,7 +159,13 @@ RelayClient::RelayClient(const QString &relayUrl, RelayClientRole role, const QS
     if (!ok) {
         m_lastError = QStringLiteral("Invalid relay URL.");
     }
+    QString normalizedProxy;
+    if (!normalizeProxyUrl(proxyUrl, &normalizedProxy)) {
+        m_invalidProxy = true;
+        m_lastError = QStringLiteral("Invalid proxy URL.");
+    }
     m_socket = new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this);
+    m_socket->setProxy(createRelayProxy(normalizedProxy));
     m_timeout = new QTimer(this);
     m_timeout->setSingleShot(true);
     connect(m_socket, &QWebSocket::connected, this, &RelayClient::onConnected);
@@ -196,6 +203,10 @@ void RelayClient::connectAndRegister()
     if (m_role != RelayClientRole::Host) {
         return;
     }
+    if (m_invalidProxy) {
+        emit registrationFailed(QStringLiteral("invalid_request"), QStringLiteral("Invalid proxy URL."));
+        return;
+    }
     if (!m_url.isValid()) {
         emit registrationFailed(QStringLiteral("invalid_request"), QStringLiteral("Invalid relay URL."));
         return;
@@ -206,6 +217,10 @@ void RelayClient::connectAndRegister()
 void RelayClient::connectController()
 {
     if (m_role != RelayClientRole::Controller) {
+        return;
+    }
+    if (m_invalidProxy) {
+        emit connectFailed(QStringLiteral("invalid_request"), QStringLiteral("Invalid proxy URL."));
         return;
     }
     if (!m_url.isValid()) {

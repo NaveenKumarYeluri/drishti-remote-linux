@@ -10,6 +10,7 @@ add_library(drishti_core STATIC
     transport/transport.cpp transport/transport.h
     transport/tcp_transport.cpp transport/tcp_transport.h
     transport/relay_client.cpp transport/relay_client.h
+    transport/proxy_rules.cpp transport/proxy_rules.h
     transport/udp_transport.cpp transport/udp_transport.h
     transport/p2p_negotiator.cpp transport/p2p_negotiator.h
     session/secure_session.cpp session/secure_session.h

@@ -175,7 +175,8 @@ void ControllerService::connectRelay(const QString &relayUrl, const QString &tar
     emit connecting();
     m_relayClient = new RelayClient(relayUrl, RelayClientRole::Controller, QString(),
                                     m_options.controllerName, QStringLiteral("linux"),
-                                    QStringLiteral("0.1.0"), m_options.enableP2P, this);
+                                    QStringLiteral("0.1.0"), m_options.enableP2P,
+                                    m_options.proxyUrl, this);
     QPointer<ControllerService> self(this);
     connect(m_relayClient, &RelayClient::connectFailed, this,
             [this](const QString &code, const QString &message) {

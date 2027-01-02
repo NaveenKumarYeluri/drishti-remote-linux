@@ -2,6 +2,7 @@
 
 #include "core/net/endpoint_parser.h"
 #include "core/protocol/guid.h"
+#include "core/transport/proxy_rules.h"
 
 #include <QHostInfo>
 #include <QJsonArray>
@@ -188,6 +189,8 @@ void AppSettings::normalize()
     if (relayUrl.isEmpty()) {
         relayUrl = QString::fromLatin1(kDefaultRelayUrl);
     }
+    QString normalizedProxy;
+    proxyUrl = normalizeProxyUrl(proxyUrl, &normalizedProxy) ? normalizedProxy : QString();
     if (directPort < 1024 || directPort > 65535) {
         directPort = kDefaultDirectPort;
     }
@@ -280,6 +283,7 @@ QJsonObject AppSettings::toJson() const
     obj[QStringLiteral("displayName")] = displayName;
     obj[QStringLiteral("controllerName")] = controllerName;
     obj[QStringLiteral("relayUrl")] = relayUrl;
+    obj[QStringLiteral("proxyUrl")] = proxyUrl;
     obj[QStringLiteral("allowIncoming")] = allowIncoming;
     obj[QStringLiteral("allowAttended")] = allowAttended;
     obj[QStringLiteral("enableRelay")] = enableRelay;
@@ -359,6 +363,7 @@ AppSettings AppSettings::fromJson(const QJsonObject &obj)
     s.displayName = obj.value(QStringLiteral("displayName")).toString();
     s.controllerName = obj.value(QStringLiteral("controllerName")).toString();
     s.relayUrl = obj.value(QStringLiteral("relayUrl")).toString(QString::fromLatin1(kDefaultRelayUrl));
+    s.proxyUrl = obj.value(QStringLiteral("proxyUrl")).toString();
     s.allowIncoming = obj.value(QStringLiteral("allowIncoming")).toBool(true);
     s.allowAttended = obj.value(QStringLiteral("allowAttended")).toBool(true);
     s.enableRelay = obj.value(QStringLiteral("enableRelay")).toBool(true);

@@ -22,6 +22,7 @@ struct HostOptions {
     QString deviceId;
     QString displayName = QStringLiteral("Linux PC");
     QString relayUrl = QStringLiteral("ws://127.0.0.1:47800");
+    QString proxyUrl;
     bool allowIncoming = true;
     bool allowAttended = true;
     bool forceViewOnly = false;
@@ -137,6 +138,7 @@ struct HostFileOffer {
 struct ControllerOptions {
     QString controllerName;
     QString relayUrl = QStringLiteral("ws://127.0.0.1:47800");
+    QString proxyUrl;
     bool enableP2P = true;
     int p2pTimeoutMs = 3000;
     int approvalTimeoutMs = 90000;

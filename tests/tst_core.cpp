@@ -42,6 +42,7 @@
 #include "core/storage/session_history.h"
 #include "core/storage/settings_store.h"
 #include "core/transport/p2p_negotiator.h"
+#include "core/transport/proxy_rules.h"
 #include "core/transport/tcp_transport.h"
 #include "core/transport/transport.h"
 #include "core/transport/udp_transport.h"
@@ -3359,6 +3360,86 @@ private slots:
         QCOMPARE(player.exportStatusMessage(),
                  QStringLiteral("Exported 3 frames to %1.").arg(movPath));
         player.dispose();
+    }
+
+    void proxyRulesNormalizeAndReject()
+    {
+        const QList<QPair<QString, QString>> valid = {
+            {QString(), QString()},
+            {QStringLiteral("   "), QString()},
+            {QStringLiteral("127.0.0.1:8080"), QStringLiteral("http://127.0.0.1:8080")},
+            {QStringLiteral("http://127.0.0.1:8080"), QStringLiteral("http://127.0.0.1:8080")},
+            {QStringLiteral(" https://proxy.example.com:8443/ "),
+             QStringLiteral("https://proxy.example.com:8443")},
+            {QStringLiteral("http://[::1]:3128"), QStringLiteral("http://[::1]:3128")},
+        };
+        for (const auto &entry : valid) {
+            QString normalized = QStringLiteral("sentinel");
+            QVERIFY2(normalizeProxyUrl(entry.first, &normalized), qPrintable(entry.first));
+            QCOMPARE(normalized, entry.second);
+        }
+
+        const QStringList invalid = {
+            QStringLiteral("socks5://127.0.0.1:1080"),
+            QStringLiteral("ftp://proxy.example.com"),
+            QStringLiteral("http://user:pass@proxy.example.com:8080"),
+            QStringLiteral("http://proxy.example.com:8080/path"),
+            QStringLiteral("http://proxy.example.com:8080?x=1"),
+            QStringLiteral("http://proxy.example.com:8080#frag"),
+            QStringLiteral("http://proxy.example.com:70000"),
+            QStringLiteral("http://"),
+            QStringLiteral("http://proxy.example.com\u0000bad"),
+            QStringLiteral("http://bad host:8080"),
+            QStringLiteral("http://") + QString(512, QLatin1Char('a')) + QStringLiteral(".com"),
+        };
+        for (const QString &input : invalid) {
+            QString normalized = QStringLiteral("sentinel");
+            QVERIFY2(!normalizeProxyUrl(input, &normalized), qPrintable(input));
+            QVERIFY2(normalized.isEmpty(), qPrintable(input));
+        }
+
+        QCOMPARE(createRelayProxy(QString()).type(), QNetworkProxy::NoProxy);
+        QCOMPARE(createRelayProxy(QStringLiteral("not a proxy")).type(), QNetworkProxy::NoProxy);
+        const QNetworkProxy proxy = createRelayProxy(QStringLiteral("http://127.0.0.1:8080"));
+        QCOMPARE(proxy.type(), QNetworkProxy::HttpProxy);
+        QCOMPARE(proxy.hostName(), QStringLiteral("127.0.0.1"));
+        QCOMPARE(proxy.port(), quint16(8080));
+        const QNetworkProxy proxyV6 = createRelayProxy(QStringLiteral("http://[::1]:3128"));
+        QCOMPARE(proxyV6.type(), QNetworkProxy::HttpProxy);
+        QCOMPARE(proxyV6.hostName(), QStringLiteral("::1"));
+        QCOMPARE(proxyV6.port(), quint16(3128));
+    }
+
+    void appSettingsProxyUrlNormalizationAndRoundTrip()
+    {
+        AppSettings settings = AppSettings::createDefault();
+        QVERIFY(settings.proxyUrl.isEmpty());
+        settings.proxyUrl = QStringLiteral(" 127.0.0.1:3128 ");
+        settings.normalize();
+        QCOMPARE(settings.proxyUrl, QStringLiteral("http://127.0.0.1:3128"));
+        const QJsonObject json = settings.toJson();
+        QCOMPARE(json.value(QStringLiteral("proxyUrl")).toString(),
+                 QStringLiteral("http://127.0.0.1:3128"));
+        AppSettings parsed = AppSettings::fromJson(json);
+        QCOMPARE(parsed.proxyUrl, QStringLiteral("http://127.0.0.1:3128"));
+
+        settings.proxyUrl = QStringLiteral("http://proxy.example.com:8080/path");
+        settings.normalize();
+        QVERIFY(settings.proxyUrl.isEmpty());
+        settings.proxyUrl = QStringLiteral("https://proxy.example.com:8443/");
+        settings.normalize();
+        QCOMPARE(settings.proxyUrl, QStringLiteral("https://proxy.example.com:8443"));
+
+        QJsonObject legacy = json;
+        legacy.remove(QStringLiteral("proxyUrl"));
+        QVERIFY(AppSettings::fromJson(legacy).proxyUrl.isEmpty());
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        SettingsStore store(dir.filePath(QStringLiteral("config")));
+        settings.proxyUrl = QStringLiteral("127.0.0.1:3128");
+        QVERIFY(store.save(settings));
+        QCOMPARE(store.load().proxyUrl, QStringLiteral("http://127.0.0.1:3128"));
     }
 
     void appSettingsRecordingListLimit()

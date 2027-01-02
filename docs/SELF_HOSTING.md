@@ -137,6 +137,7 @@ P2P hole punching uses UDP reflection directly on the relay host, not through th
 - Optional P2P: allow inbound UDP `47800` (or `DRISHTI_UDP_PORT`) on the relay host. The reflection endpoint is a tiny stateless nonce echo used only for NAT endpoint discovery.
 - The relay does not call out at runtime.
 - Hosts and controllers need outbound access to the relay URL. They do **not** need inbound ports when using the relay; for P2P hole punching they also send/receive UDP to the relay's UDP port and to each other's discovered endpoints (outbound-initiated, with relay fallback).
+- Clients that must reach the relay through an HTTP proxy can set **Settings → Hosting & network → HTTP proxy (optional)** to an `http://` or `https://` proxy URL (HTTP CONNECT, no credentials or paths). Both host registration and controller relay connections use it; direct TCP, LAN discovery, P2P UDP, and the local relay bypass it.
 - For direct connections instead, allow inbound TCP on the host's direct port (default `47821`) and share `host:port`.
 
 ## Endpoints

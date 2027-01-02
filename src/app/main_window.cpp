@@ -6,6 +6,7 @@
 #include "core/services/host_service.h"
 #include "core/storage/address_book.h"
 #include "core/storage/session_history.h"
+#include "core/transport/proxy_rules.h"
 #include "app/services/app_log.h"
 #include "app/services/local_relay_manager.h"
 #include "app/services/recordings_library.h"
@@ -1013,6 +1014,10 @@ QWidget *MainWindow::createSettingsPage()
     m_relayUrl->setText(m_settings.relayUrl);
     networkLayout->addWidget(field(networkCard, tr("RELAY URL"), m_relayUrl,
                                    tr("Address of your self-hosted Drishti relay (ws:// or wss://).")));
+    m_proxyUrl = lineEdit(networkCard, tr("http://127.0.0.1:8080"));
+    m_proxyUrl->setText(m_settings.proxyUrl);
+    networkLayout->addWidget(field(networkCard, tr("HTTP PROXY (OPTIONAL)"), m_proxyUrl,
+                                   tr("HTTP/HTTPS proxy for relay WebSocket connections on this PC. Leave blank to connect directly; credentials and paths are not supported.")));
     networkLayout->addWidget(caption(
         tr("The relay URL applies to outgoing connections immediately and to hosting the next time you turn sharing on."),
         networkCard));
@@ -1476,6 +1481,7 @@ void MainWindow::configureAndStartHost(IScreenCapture *screen, IInputSink *input
     options.deviceId = m_settings.deviceId;
     options.displayName = m_settings.effectiveDisplayName();
     options.relayUrl = m_settings.relayUrl;
+    options.proxyUrl = m_settings.proxyUrl;
     options.enableRelay = m_settings.enableRelay;
     options.enableDirectListener = m_settings.enableDirectListener;
     options.directPort = m_settings.directPort;
@@ -2039,6 +2045,7 @@ void MainWindow::refreshSettingsPage()
     m_displayName->setText(m_settings.displayName);
     m_controllerNameSetting->setText(m_settings.controllerName);
     m_relayUrl->setText(m_settings.relayUrl);
+    m_proxyUrl->setText(m_settings.proxyUrl);
     if (m_shareAudio) {
         m_shareAudio->setChecked(m_settings.shareAudio);
     }
@@ -2096,6 +2103,11 @@ void MainWindow::saveSettings()
         setSettingsStatus(tr("Enter a valid relay server URL."), true);
         return;
     }
+    QString normalizedProxy;
+    if (!normalizeProxyUrl(m_proxyUrl->text(), &normalizedProxy)) {
+        setSettingsStatus(tr("Proxy URL is not valid. Use an http:// or https:// address without credentials, a path, or a query, or leave it blank."), true);
+        return;
+    }
     bool autostartFailed = false;
     const bool startAtLogin = m_startAtLogin && m_startAtLogin->isChecked();
     if (startAtLogin != XdgAutostart::isEnabled()) {
@@ -2107,6 +2119,7 @@ void MainWindow::saveSettings()
     updated.displayName = m_displayName->text().trimmed();
     updated.controllerName = m_controllerNameSetting->text().trimmed();
     updated.relayUrl = relay.toString();
+    updated.proxyUrl = normalizedProxy;
     updated.theme = m_theme->currentData().toString();
     updated.shareAudio = m_shareAudio && m_shareAudio->isChecked();
     if (!autostartFailed) {
@@ -2456,6 +2469,7 @@ void MainWindow::onConnectClicked()
     options.controllerName = m_controllerName->text().trimmed().isEmpty()
         ? m_settings.effectiveControllerName()
         : m_controllerName->text().trimmed();
+    options.proxyUrl = m_settings.proxyUrl;
     options.enableP2P = false;
     options.clipboard = m_clipboard;
     m_controller = new ControllerService(options, this);

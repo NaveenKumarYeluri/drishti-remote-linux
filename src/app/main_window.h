@@ -182,6 +182,7 @@ private:
     QLineEdit *m_displayName = nullptr;
     QLineEdit *m_controllerNameSetting = nullptr;
     QLineEdit *m_relayUrl = nullptr;
+    QLineEdit *m_proxyUrl = nullptr;
     QComboBox *m_theme = nullptr;
     QCheckBox *m_shareAudio = nullptr;
     QCheckBox *m_startAtLogin = nullptr;

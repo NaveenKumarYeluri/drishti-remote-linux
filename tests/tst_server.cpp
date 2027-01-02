@@ -14,9 +14,11 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSignalSpy>
+#include <QTcpServer>
 #include <QTcpSocket>
 #include <QTest>
 #include <QUdpSocket>
+#include <memory>
 
 using namespace drishti;
 
@@ -122,6 +124,129 @@ HttpResult httpRequest(quint16 port, const QByteArray &method, const QByteArray 
     }
     return result;
 }
+
+
+/// Minimal HTTP CONNECT proxy used to verify relay WebSocket proxy support.
+class LocalHttpConnectProxy : public QObject {
+public:
+    explicit LocalHttpConnectProxy(QObject *parent = nullptr)
+        : QObject(parent)
+        , m_server(new QTcpServer(this))
+    {
+        connect(m_server, &QTcpServer::newConnection, this, [this]() {
+            while (QTcpSocket *client = m_server->nextPendingConnection()) {
+                handleClient(client);
+            }
+        });
+        m_listening = m_server->listen(QHostAddress::LocalHost, 0);
+    }
+
+    bool isListening() const { return m_listening; }
+    quint16 port() const { return m_server->serverPort(); }
+    QString url() const { return QStringLiteral("http://127.0.0.1:%1").arg(port()); }
+    int tunnelCount() const { return m_tunnelCount; }
+
+private:
+    struct Tunnel {
+        QTcpSocket *client = nullptr;
+        QTcpSocket *upstream = nullptr;
+        QByteArray header;
+        QByteArray queued;
+    };
+
+    void handleClient(QTcpSocket *client)
+    {
+        auto tunnel = std::make_shared<Tunnel>();
+        tunnel->client = client;
+        connect(client, &QTcpSocket::readyRead, this, [this, tunnel]() {
+            QTcpSocket *socket = tunnel->client;
+            if (!socket) {
+                return;
+            }
+            const QByteArray data = socket->readAll();
+            if (tunnel->upstream) {
+                if (tunnel->upstream->state() == QAbstractSocket::ConnectedState) {
+                    tunnel->upstream->write(data);
+                } else {
+                    tunnel->queued += data;
+                }
+                return;
+            }
+            tunnel->header += data;
+            const int end = tunnel->header.indexOf("\r\n\r\n");
+            if (end < 0) {
+                return;
+            }
+            const QList<QByteArray> lines = tunnel->header.left(end).split('\n');
+            const QList<QByteArray> request = lines.value(0).trimmed().split(' ');
+            if (request.size() < 2 || request.at(0).toUpper() != "CONNECT") {
+                socket->write("HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n");
+                socket->disconnectFromHost();
+                return;
+            }
+            const QByteArray target = request.at(1);
+            const int colon = target.lastIndexOf(':');
+            if (colon <= 0) {
+                socket->disconnectFromHost();
+                return;
+            }
+            QByteArray host = target.left(colon);
+            if (host.startsWith('[') && host.endsWith(']')) {
+                host = host.mid(1, host.size() - 2);
+            }
+            bool ok = false;
+            const uint port = target.mid(colon + 1).toUInt(&ok);
+            if (!ok || port < 1 || port > 65535) {
+                socket->disconnectFromHost();
+                return;
+            }
+            tunnel->queued = tunnel->header.mid(end + 4);
+            tunnel->header.clear();
+
+            auto *upstream = new QTcpSocket(this);
+            tunnel->upstream = upstream;
+            connect(upstream, &QTcpSocket::connected, this, [this, tunnel]() {
+                ++m_tunnelCount;
+                tunnel->client->write("HTTP/1.1 200 Connection Established\r\n\r\n");
+                if (!tunnel->queued.isEmpty()) {
+                    tunnel->upstream->write(tunnel->queued);
+                    tunnel->queued.clear();
+                }
+            });
+            connect(upstream, &QTcpSocket::readyRead, this, [tunnel]() {
+                if (tunnel->client) {
+                    tunnel->client->write(tunnel->upstream->readAll());
+                }
+            });
+            connect(upstream, &QAbstractSocket::disconnected, this, [tunnel]() {
+                if (tunnel->client) {
+                    tunnel->client->disconnectFromHost();
+                }
+            });
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+            connect(upstream, &QAbstractSocket::errorOccurred, this,
+                    [tunnel](QAbstractSocket::SocketError) {
+#else
+            connect(upstream, qOverload<QAbstractSocket::SocketError>(&QAbstractSocket::error),
+                    this, [tunnel](QAbstractSocket::SocketError) {
+#endif
+                        if (tunnel->client) {
+                            tunnel->client->disconnectFromHost();
+                        }
+                    });
+            upstream->connectToHost(QString::fromLatin1(host), static_cast<quint16>(port));
+        });
+        connect(client, &QAbstractSocket::disconnected, this, [tunnel]() {
+            if (tunnel->upstream) {
+                tunnel->upstream->disconnectFromHost();
+            }
+        });
+    }
+
+    QTcpServer *m_server = nullptr;
+    bool m_listening = false;
+    int m_tunnelCount = 0;
+};
 
 } // namespace
 
@@ -287,6 +412,140 @@ private slots:
         QVERIFY2(controller.sendChat(QStringLiteral("Hello over relay"), &chatError), qPrintable(chatError));
         QTRY_COMPARE_WITH_TIMEOUT(hostChatSpy.count(), 1, 2000);
         QCOMPARE(hostChatSpy.at(0).at(1).toString(), QStringLiteral("Hello over relay"));
+        host.stop();
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.isConnected(), 4000);
+        QTRY_COMPARE_WITH_TIMEOUT(relay.hub()->activeSessions(), 0, 4000);
+    }
+
+    void invalidProxyFailsBeforeConnecting()
+    {
+        RelayClient host(QStringLiteral("ws://127.0.0.1:47800"), RelayClientRole::Host,
+                         QStringLiteral("123456789"), QStringLiteral("Meera-PC"),
+                         QStringLiteral("linux"), QStringLiteral("0.1.0"), false,
+                         QStringLiteral("ftp://bad"));
+        QSignalSpy failed(&host, &RelayClient::registrationFailed);
+        host.connectAndRegister();
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(failed.at(0).at(0).toString(), QStringLiteral("invalid_request"));
+        QCOMPARE(failed.at(0).at(1).toString(), QStringLiteral("Invalid proxy URL."));
+        QVERIFY(!host.isConnected());
+
+        RelayClient controller(QStringLiteral("ws://127.0.0.1:47800"), RelayClientRole::Controller,
+                               QString(), QStringLiteral("Aarav-Laptop"), QStringLiteral("linux"),
+                               QStringLiteral("0.1.0"), false,
+                               QStringLiteral("http://proxy.example.com:8080/path"));
+        QSignalSpy connectFailed(&controller, &RelayClient::connectFailed);
+        controller.connectController();
+        QCOMPARE(connectFailed.count(), 1);
+        QCOMPARE(connectFailed.at(0).at(0).toString(), QStringLiteral("invalid_request"));
+        QCOMPARE(connectFailed.at(0).at(1).toString(), QStringLiteral("Invalid proxy URL."));
+    }
+
+    void hostAndControllerConnectThroughHttpProxy()
+    {
+        RelayServer server(QHostAddress::LocalHost, 0);
+        QVERIFY(server.listen());
+        LocalHttpConnectProxy proxy;
+        QVERIFY(proxy.isListening());
+        const QString url = QStringLiteral("ws://127.0.0.1:%1").arg(server.port());
+        const QString hostId = QStringLiteral("123456789");
+
+        RelayClient host(url, RelayClientRole::Host, hostId, QStringLiteral("Meera-PC"),
+                         QStringLiteral("linux"), QStringLiteral("0.1.0"), false, proxy.url());
+        QSignalSpy hostRegistered(&host, &RelayClient::registered);
+        QSignalSpy hostIncoming(&host, &RelayClient::sessionOpened);
+        host.connectAndRegister();
+        QTRY_COMPARE_WITH_TIMEOUT(hostRegistered.count(), 1, 4000);
+        QVERIFY(host.isConnected());
+
+        RelayClient controller(url, RelayClientRole::Controller, QString(),
+                               QStringLiteral("Aarav-Laptop"), QStringLiteral("linux"),
+                               QStringLiteral("0.1.0"), false, proxy.url());
+        QSignalSpy controllerConnected(&controller, &RelayClient::connected);
+        QSignalSpy controllerCreated(&controller, &RelayClient::sessionCreated);
+        controller.connectController();
+        QTRY_COMPARE_WITH_TIMEOUT(controllerConnected.count(), 1, 4000);
+        controller.openSession(hostId, QStringLiteral("Aarav-Laptop"), false);
+        QTRY_COMPARE_WITH_TIMEOUT(controllerCreated.count(), 1, 4000);
+        QTRY_COMPARE_WITH_TIMEOUT(hostIncoming.count(), 1, 4000);
+        QVERIFY2(proxy.tunnelCount() >= 2,
+                 qPrintable(QStringLiteral("Expected both clients to use the proxy, got %1 tunnels")
+                                .arg(proxy.tunnelCount())));
+
+        RelaySessionTransport *controllerTransport = nullptr;
+        for (const QVariant &arg : controllerCreated.at(0)) {
+            if (arg.canConvert<RelaySessionTransport *>()) {
+                controllerTransport = arg.value<RelaySessionTransport *>();
+                break;
+            }
+        }
+        RelaySessionTransport *hostTransport = nullptr;
+        for (const QVariant &arg : hostIncoming.at(0)) {
+            if (arg.canConvert<RelaySessionTransport *>()) {
+                hostTransport = arg.value<RelaySessionTransport *>();
+                break;
+            }
+        }
+        QVERIFY(controllerTransport);
+        QVERIFY(hostTransport);
+
+        QSignalSpy hostFrames(hostTransport, &Transport::frameReceived);
+        QVERIFY(controllerTransport->sendText(QStringLiteral("through-proxy")));
+        QTRY_COMPARE_WITH_TIMEOUT(hostFrames.count(), 1, 4000);
+        const TransportFrame frame = qvariant_cast<TransportFrame>(hostFrames.at(0).at(0));
+        QCOMPARE(frame.kind, TransportFrame::Kind::Text);
+        QCOMPARE(frame.text, QStringLiteral("through-proxy"));
+
+        controllerTransport->close(QStringLiteral("done"));
+        controller.disconnectFromRelay();
+        host.disconnectFromRelay();
+    }
+
+    void hostServiceAndControllerUseConfiguredHttpProxy()
+    {
+        RelayServer relay(QHostAddress::LocalHost, 0);
+        QVERIFY(relay.listen());
+        LocalHttpConnectProxy proxy;
+        QVERIFY(proxy.isListening());
+        const QString relayUrl = QStringLiteral("ws://127.0.0.1:%1").arg(relay.port());
+
+        PreviewScreen screen;
+        HostOptions options;
+        options.deviceId = QStringLiteral("987654321");
+        options.displayName = QStringLiteral("Kabir-PC");
+        options.relayUrl = relayUrl;
+        options.proxyUrl = proxy.url();
+        options.enableDirectListener = false;
+        options.enableLanDiscovery = false;
+        options.enableP2P = false;
+        options.forceViewOnly = true;
+        options.screen = &screen;
+        HostService host(options);
+        host.start();
+        QTRY_VERIFY_WITH_TIMEOUT(relay.hub()->isHostOnline(options.deviceId), 4000);
+
+        ControllerOptions controllerOptions;
+        controllerOptions.controllerName = QStringLiteral("Ananya-Laptop");
+        controllerOptions.proxyUrl = proxy.url();
+        controllerOptions.enableP2P = false;
+        ControllerService controller(controllerOptions);
+        QSignalSpy consent(&host, &HostService::consentRequested);
+        QSignalSpy connected(&controller, &ControllerService::connected);
+        QSignalSpy failed(&controller, &ControllerService::failed);
+        controller.connectRelay(options.relayUrl, options.deviceId, host.securityCode(),
+                                QStringLiteral("code"), false);
+        QTRY_COMPARE_WITH_TIMEOUT(consent.size(), 1, 4000);
+        const auto prompts = host.pendingPrompts();
+        QCOMPARE(prompts.size(), 1);
+        prompts.first()->allow();
+        QTRY_VERIFY_WITH_TIMEOUT(connected.size() == 1 || !failed.isEmpty(), 4000);
+        QVERIFY2(failed.isEmpty(), qPrintable(failed.value(0).value(1).toString()));
+        QCOMPARE(connected.size(), 1);
+        QVERIFY(controller.isViewOnly());
+        QVERIFY2(proxy.tunnelCount() >= 2,
+                 qPrintable(QStringLiteral("Expected host and controller tunnels, got %1")
+                                .arg(proxy.tunnelCount())));
+
         host.stop();
         QTRY_VERIFY_WITH_TIMEOUT(!controller.isConnected(), 4000);
         QTRY_COMPARE_WITH_TIMEOUT(relay.hub()->activeSessions(), 0, 4000);

@@ -55,6 +55,7 @@ void HostService::updateOptions(const HostOptions &options)
     const bool transportChanged = options.directPort != m_options.directPort
         || options.listenAddress != m_options.listenAddress
         || options.relayUrl != m_options.relayUrl
+        || options.proxyUrl != m_options.proxyUrl
         || options.enableRelay != m_options.enableRelay
         || options.enableDirectListener != m_options.enableDirectListener
         || options.enableLanDiscovery != m_options.enableLanDiscovery
@@ -211,7 +212,7 @@ void HostService::setupRelay()
     m_relayStopping = false;
     m_relay = new RelayClient(m_options.relayUrl, RelayClientRole::Host, m_options.deviceId,
                               m_options.displayName, m_options.platform, m_options.version,
-                              m_options.enableP2P, this);
+                              m_options.enableP2P, m_options.proxyUrl, this);
     connect(m_relay, &RelayClient::registered, this, &HostService::onRelayRegistered);
     connect(m_relay, &RelayClient::registrationFailed, this, &HostService::onRelayRegistrationFailed);
     connect(m_relay, &RelayClient::connectionClosed, this, &HostService::onRelayConnectionClosed);

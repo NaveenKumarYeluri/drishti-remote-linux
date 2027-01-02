@@ -70,7 +70,7 @@ public:
     RelayClient(const QString &relayUrl, RelayClientRole role, const QString &deviceId = QString(),
                 const QString &name = QString(), const QString &platform = QStringLiteral("linux"),
                 const QString &version = QStringLiteral(DRISHTI_VERSION), bool supportsP2P = false,
-                QObject *parent = nullptr);
+                const QString &proxyUrl = QString(), QObject *parent = nullptr);
     ~RelayClient() override;
 
     RelayClientRole role() const { return m_role; }
@@ -117,6 +117,7 @@ private:
     QString m_platform;
     QString m_version;
     bool m_supportsP2P = false;
+    bool m_invalidProxy = false;
     QWebSocket *m_socket = nullptr;
     QTimer *m_timeout = nullptr;
     QHash<QString, QPointer<RelaySessionTransport>> m_sessions;

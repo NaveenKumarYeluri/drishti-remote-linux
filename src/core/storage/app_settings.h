@@ -54,6 +54,8 @@ struct AppSettings {
     QString displayName;
     QString controllerName;
     QString relayUrl = QString::fromLatin1(kDefaultRelayUrl);
+    /// Optional HTTP proxy URL (http:// or https://) for relay WebSocket connections; empty uses a direct connection.
+    QString proxyUrl;
     bool allowIncoming = true;
     bool allowAttended = true;
     bool enableRelay = true;
