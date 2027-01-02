@@ -2616,6 +2616,145 @@ private slots:
         host.stop();
     }
 
+    void hostSendFilePauseCancelAndRetry()
+    {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const int port = probe.serverPort();
+        probe.close();
+
+        FakeScreen screen;
+        FakeInput input;
+        FakeClipboard clipboard;
+        HostOptions hostOptions;
+        hostOptions.deviceId = QStringLiteral("123456789");
+        hostOptions.displayName = QStringLiteral("Meera-PC");
+        hostOptions.directPort = port;
+        hostOptions.listenAddress = QStringLiteral("127.0.0.1");
+        hostOptions.enableRelay = false;
+        hostOptions.enableLanDiscovery = false;
+        hostOptions.enableP2P = false;
+        hostOptions.allowIncoming = true;
+        hostOptions.allowAttended = true;
+        hostOptions.screen = &screen;
+        hostOptions.input = &input;
+        hostOptions.clipboard = &clipboard;
+        hostOptions.receivedFilesDirectory = tempDir.filePath(QStringLiteral("received"));
+
+        HostService host(hostOptions);
+        connect(&host, &HostService::consentRequested, this, [](ConsentPrompt *prompt) {
+            QTimer::singleShot(5, prompt, &ConsentPrompt::allow);
+        });
+        host.start();
+        QVERIFY(host.status().directListening);
+
+        ControllerOptions controllerOptions;
+        controllerOptions.controllerName = QStringLiteral("Aarav-Laptop");
+        controllerOptions.enableP2P = false;
+        controllerOptions.receivedFilesDirectory = tempDir.filePath(QStringLiteral("controller-received"));
+        ControllerService controller(controllerOptions);
+        controller.connectDirect(QStringLiteral("127.0.0.1"), port, host.securityCode(),
+                                 QStringLiteral("code"), false);
+        QTRY_VERIFY_WITH_TIMEOUT(controller.isConnected(), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(host.status().sessions.size(), 1, 3000);
+        const QString sessionId = host.status().sessions.first().id;
+        QVERIFY(!sessionId.isEmpty());
+
+        QSignalSpy offerSpy(&controller, &ControllerService::hostFileOfferReceived);
+        QSignalSpy controllerReceivedSpy(&controller, &ControllerService::fileReceived);
+        QSignalSpy controllerProgressSpy(&controller, &ControllerService::hostFileProgress);
+        QSignalSpy controllerFinishedSpy(&controller, &ControllerService::hostFileReceiveFinished);
+        QSignalSpy hostSendProgressSpy(&host, &HostService::sessionHostFileSendProgress);
+        QSignalSpy hostSendDoneSpy(&host, &HostService::sessionHostFileSendFinished);
+
+        const QString firstPath = tempDir.filePath(QStringLiteral("Meera-slides.bin"));
+        QByteArray firstContent(3 * 1024 * 1024, '\0');
+        for (int i = 0; i < firstContent.size(); ++i) {
+            firstContent[i] = static_cast<char>('A' + (i % 23));
+        }
+        QVERIFY(writeFileBytes(firstPath, firstContent));
+
+        // Pausing before the controller accepts holds every chunk until resume.
+        QString error;
+        QVERIFY2(host.sendFile(sessionId, firstPath, &error), qPrintable(error));
+        QTRY_COMPARE_WITH_TIMEOUT(offerSpy.count(), 1, 3000);
+        const auto firstOffer = qvariant_cast<HostFileOffer>(offerSpy.at(0).at(0));
+        QCOMPARE(firstOffer.fileName, QStringLiteral("Meera-slides.bin"));
+        QVERIFY(!host.isFileSendPaused(sessionId));
+        QVERIFY(host.setFileSendPaused(sessionId, true));
+        QVERIFY(host.isFileSendPaused(sessionId));
+        QVERIFY(controller.respondToHostFileOffer(firstOffer.transferId, true, &error));
+        QTest::qWait(150);
+        QCOMPARE(controllerReceivedSpy.count(), 0);
+        QCOMPARE(hostSendProgressSpy.count(), 0);
+        QVERIFY(host.isFileSendPaused(sessionId));
+
+        QVERIFY(host.setFileSendPaused(sessionId, false));
+        QVERIFY(!host.isFileSendPaused(sessionId));
+        QTRY_COMPARE_WITH_TIMEOUT(controllerReceivedSpy.count(), 1, 5000);
+        const QString firstSaved = controllerReceivedSpy.at(0).at(0).toString();
+        QCOMPARE(QFileInfo(firstSaved).size(), qint64(firstContent.size()));
+        QCOMPARE(readFileBytes(firstSaved), firstContent);
+        QTRY_VERIFY_WITH_TIMEOUT(!hostSendDoneSpy.isEmpty(), 3000);
+        QCOMPARE(hostSendDoneSpy.last().at(1).toString(), QStringLiteral("Meera-slides.bin"));
+        QCOMPARE(hostSendDoneSpy.last().at(2).toBool(), true);
+        QTRY_VERIFY_WITH_TIMEOUT(hostSendProgressSpy.count() >= 2, 3000);
+        QCOMPARE(hostSendProgressSpy.last().at(3).toLongLong(), qint64(firstContent.size()));
+        QTRY_COMPARE_WITH_TIMEOUT(controllerProgressSpy.last().at(2).toLongLong(),
+                                  qint64(firstContent.size()), 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(controllerFinishedSpy.count(), 1, 3000);
+        QCOMPARE(controllerFinishedSpy.at(0).at(1).toString(), QStringLiteral("Meera-slides.bin"));
+        QCOMPARE(controllerFinishedSpy.at(0).at(3).toBool(), true);
+        QVERIFY(!host.isFileSendPaused(sessionId));
+        QVERIFY(!host.setFileSendPaused(sessionId, true));
+        QVERIFY(!host.cancelFileSend(sessionId, &error));
+        QVERIFY(!error.isEmpty());
+
+        // Cancelling notifies the controller, keeps the session usable, and retry succeeds.
+        const QString secondPath = tempDir.filePath(QStringLiteral("Kabir-video.bin"));
+        QByteArray secondContent(2 * 1024 * 1024, 'k');
+        QVERIFY(writeFileBytes(secondPath, secondContent));
+        QVERIFY2(host.sendFile(sessionId, secondPath, &error), qPrintable(error));
+        QTRY_COMPARE_WITH_TIMEOUT(offerSpy.count(), 2, 3000);
+        const auto secondOffer = qvariant_cast<HostFileOffer>(offerSpy.at(1).at(0));
+        QVERIFY(host.setFileSendPaused(sessionId, true));
+        QVERIFY(controller.respondToHostFileOffer(secondOffer.transferId, true, &error));
+        QTest::qWait(100);
+        QCOMPARE(controllerReceivedSpy.count(), 1);
+        const int hostDoneBeforeCancel = hostSendDoneSpy.count();
+        const int controllerFinishedBeforeCancel = controllerFinishedSpy.count();
+        QVERIFY2(host.cancelFileSend(sessionId, &error), qPrintable(error));
+        QTRY_VERIFY_WITH_TIMEOUT(hostSendDoneSpy.count() > hostDoneBeforeCancel, 3000);
+        QCOMPARE(hostSendDoneSpy.last().at(1).toString(), QStringLiteral("Kabir-video.bin"));
+        QCOMPARE(hostSendDoneSpy.last().at(2).toBool(), false);
+        QVERIFY(hostSendDoneSpy.last().at(3).toString().contains(QStringLiteral("cancel"),
+                                                                  Qt::CaseInsensitive));
+        QTRY_VERIFY_WITH_TIMEOUT(controllerFinishedSpy.count() > controllerFinishedBeforeCancel, 3000);
+        QCOMPARE(controllerFinishedSpy.last().at(1).toString(), QStringLiteral("Kabir-video.bin"));
+        QVERIFY(controllerFinishedSpy.last().at(2).toString().isEmpty());
+        QCOMPARE(controllerFinishedSpy.last().at(3).toBool(), false);
+        QCOMPARE(controllerFinishedSpy.last().at(4).toBool(), true);
+        QCOMPARE(controllerReceivedSpy.count(), 1);
+        QVERIFY(!host.isFileSendPaused(sessionId));
+        QCOMPARE(host.status().sessions.size(), 1);
+
+        QVERIFY2(host.sendFile(sessionId, secondPath, &error), qPrintable(error));
+        QTRY_COMPARE_WITH_TIMEOUT(offerSpy.count(), 3, 3000);
+        const auto retryOffer = qvariant_cast<HostFileOffer>(offerSpy.at(2).at(0));
+        QVERIFY(controller.respondToHostFileOffer(retryOffer.transferId, true, &error));
+        QTRY_COMPARE_WITH_TIMEOUT(controllerReceivedSpy.count(), 2, 5000);
+        const QString retrySaved = controllerReceivedSpy.at(1).at(0).toString();
+        QCOMPARE(readFileBytes(retrySaved), secondContent);
+        QTRY_VERIFY_WITH_TIMEOUT(hostSendDoneSpy.last().at(2).toBool(), 3000);
+        QCOMPARE(hostSendDoneSpy.last().at(1).toString(), QStringLiteral("Kabir-video.bin"));
+
+        controller.disconnectFromHost();
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.isConnected(), 3000);
+        host.stop();
+    }
+
     void viewerAudioControllerBehavior()
     {
         auto fake = std::make_unique<FakeAudioPlayback>();

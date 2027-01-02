@@ -10,6 +10,7 @@
 #include <QMainWindow>
 #include <QPointer>
 #include <QPushButton>
+#include <QStringList>
 
 class QComboBox;
 class QCheckBox;
@@ -103,6 +104,18 @@ private:
     void selectConnectMode(bool direct);
     void prefillDirectTarget(const QString &address);
     void openHostChat(const ActiveHostSession &session);
+    void sendHostFiles(const QString &sessionId, const QString &controllerName, const QStringList &paths);
+    void startNextHostFile();
+    void finishHostFileSend();
+    void abortHostFileSendForSession();
+    void onHostFileSendProgress(const QString &sessionId, qint64 bytes, qint64 total);
+    void onHostFileSendFinished(const QString &sessionId, const QString &name, bool ok,
+                                const QString &message);
+    void togglePauseHostFileSend();
+    void cancelHostFileSend();
+    void retryHostFileSend();
+    void dismissHostFileSend();
+    void refreshHostFileSendUi();
     void requestConsent(ConsentPrompt *prompt);
     void requestFileOffer(HostFileOfferPrompt *prompt);
     void refreshAddressBook();
@@ -188,6 +201,36 @@ private:
     QVBoxLayout *m_hostSessionsList = nullptr;
     QHash<QString, QPointer<HostChatDialog>> m_hostChats;
     QHash<QString, ActiveHostSession> m_hostSessionDetails;
+    struct HostFileSendState {
+        bool active = false;
+        bool paused = false;
+        bool canceling = false;
+        bool starting = false;
+        QString startingError;
+        QString sessionId;
+        QString controllerName;
+        QStringList queue;
+        QStringList failedPaths;
+        QString currentPath;
+        QString currentName;
+        QString lastError;
+        int total = 0;
+        int sent = 0;
+        int failed = 0;
+        qint64 bytes = 0;
+        qint64 totalBytes = 0;
+        int percent = 0;
+        QString statusText;
+    };
+    QFrame *m_hostFileSendCard = nullptr;
+    QLabel *m_hostFileSendTitle = nullptr;
+    QLabel *m_hostFileSendStatus = nullptr;
+    QProgressBar *m_hostFileSendProgress = nullptr;
+    QPushButton *m_hostFileSendPauseBtn = nullptr;
+    QPushButton *m_hostFileSendCancelBtn = nullptr;
+    QPushButton *m_hostFileSendRetryBtn = nullptr;
+    QPushButton *m_hostFileSendDismissBtn = nullptr;
+    HostFileSendState m_hostFileSend;
     QFrame *m_historyCard = nullptr;
     QVBoxLayout *m_historyList = nullptr;
     QPushButton *m_clearHistory = nullptr;

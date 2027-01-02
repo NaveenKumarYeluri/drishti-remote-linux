@@ -44,6 +44,9 @@ public:
     QList<HostChatMessage> chatHistory(const QString &sessionId) const;
     void markChatRead(const QString &sessionId);
     bool sendFile(const QString &sessionId, const QString &filePath, QString *error = nullptr);
+    bool setFileSendPaused(const QString &sessionId, bool paused);
+    bool isFileSendPaused(const QString &sessionId) const;
+    bool cancelFileSend(const QString &sessionId, QString *error = nullptr);
     void closeSession(const QString &sessionId);
 
 signals:
@@ -60,6 +63,8 @@ signals:
     void sessionUnreadChanged(const QString &sessionId, int count);
     void sessionFileReceived(const QString &sessionId, const QString &path);
     void sessionFileProgress(const QString &sessionId, const QString &transferId, qint64 bytes, qint64 total);
+    void sessionHostFileSendProgress(const QString &sessionId, const QString &transferId, qint64 bytes,
+                                     qint64 total);
     void sessionHostFileSendFinished(const QString &sessionId, const QString &name, bool ok,
                                      const QString &message);
     void sessionNotice(const QString &sessionId, const QString &message);

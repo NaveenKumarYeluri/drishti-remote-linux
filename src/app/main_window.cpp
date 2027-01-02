@@ -780,6 +780,35 @@ QWidget *MainWindow::createSessionsPage()
     hostSessionsLayout->addLayout(m_hostSessionsList);
     m_hostSessionsCard->hide();
 
+    m_hostFileSendCard = card(page);
+    auto *hostSendLayout = cardLayout(m_hostFileSendCard, 20, 10);
+    m_hostFileSendTitle = h2(tr("Host file transfer"), m_hostFileSendCard);
+    hostSendLayout->addWidget(m_hostFileSendTitle);
+    m_hostFileSendStatus = label(QString(), "statusText", m_hostFileSendCard);
+    m_hostFileSendStatus->setWordWrap(true);
+    hostSendLayout->addWidget(m_hostFileSendStatus);
+    m_hostFileSendProgress = new QProgressBar(m_hostFileSendCard);
+    m_hostFileSendProgress->setRange(0, 100);
+    m_hostFileSendProgress->setTextVisible(true);
+    hostSendLayout->addWidget(m_hostFileSendProgress);
+    auto *hostSendActions = new QHBoxLayout;
+    hostSendActions->setSpacing(8);
+    m_hostFileSendPauseBtn = button(tr("Pause send"), "secondary", m_hostFileSendCard);
+    m_hostFileSendCancelBtn = button(tr("Cancel send"), "dangerOutline", m_hostFileSendCard);
+    m_hostFileSendRetryBtn = button(tr("Retry send"), "secondary", m_hostFileSendCard);
+    m_hostFileSendDismissBtn = button(tr("Dismiss"), "secondary", m_hostFileSendCard);
+    connect(m_hostFileSendPauseBtn, &QPushButton::clicked, this, &MainWindow::togglePauseHostFileSend);
+    connect(m_hostFileSendCancelBtn, &QPushButton::clicked, this, &MainWindow::cancelHostFileSend);
+    connect(m_hostFileSendRetryBtn, &QPushButton::clicked, this, &MainWindow::retryHostFileSend);
+    connect(m_hostFileSendDismissBtn, &QPushButton::clicked, this, &MainWindow::dismissHostFileSend);
+    hostSendActions->addWidget(m_hostFileSendPauseBtn);
+    hostSendActions->addWidget(m_hostFileSendCancelBtn);
+    hostSendActions->addWidget(m_hostFileSendRetryBtn);
+    hostSendActions->addWidget(m_hostFileSendDismissBtn);
+    hostSendActions->addStretch(1);
+    hostSendLayout->addLayout(hostSendActions);
+    m_hostFileSendCard->hide();
+
     m_historyCard = card(page);
     auto *historyLayout = cardLayout(m_historyCard, 20, 12);
     auto *historyHeader = new QHBoxLayout;
@@ -803,6 +832,7 @@ QWidget *MainWindow::createSessionsPage()
     addRow(layout, emptyCard);
     addRow(layout, activeCard);
     addRow(layout, m_hostSessionsCard);
+    addRow(layout, m_hostFileSendCard);
     addRow(layout, m_historyCard);
     refreshHistory();
     return wrapPage(page, 1000);
@@ -1675,6 +1705,15 @@ void MainWindow::configureAndStartHost(IScreenCapture *screen, IInputSink *input
         connect(m_host, &HostService::statusChanged, this, &MainWindow::refreshHosting);
         connect(m_host, &HostService::consentRequested, this, &MainWindow::requestConsent);
         connect(m_host, &HostService::fileOfferRequested, this, &MainWindow::requestFileOffer);
+        connect(m_host, &HostService::sessionHostFileSendProgress, this,
+                [this](const QString &sessionId, const QString &, qint64 bytes, qint64 total) {
+                    onHostFileSendProgress(sessionId, bytes, total);
+                });
+        connect(m_host, &HostService::sessionHostFileSendFinished, this,
+                [this](const QString &sessionId, const QString &name, bool ok,
+                       const QString &message) {
+                    onHostFileSendFinished(sessionId, name, ok, message);
+                });
         connect(m_host, &HostService::sessionUnreadChanged, this,
                 [this](const QString &, int) { refreshHostSessions(); });
         connect(m_host, &HostService::sessionAdded, this, [this](const ActiveHostSession &session) {
@@ -1683,6 +1722,9 @@ void MainWindow::configureAndStartHost(IScreenCapture *screen, IInputSink *input
         });
         connect(m_host, &HostService::sessionRemoved, this,
                 [this](const QString &id, const QString &reason) {
+                    if (m_hostFileSend.active && m_hostFileSend.sessionId == id) {
+                        abortHostFileSendForSession();
+                    }
                     const ActiveHostSession session = m_hostSessionDetails.take(id);
                     if (!session.id.isEmpty()) {
                         SessionHistoryEntry entry;
@@ -1854,6 +1896,32 @@ void MainWindow::refreshHostSessions()
         connect(chatButton, &QPushButton::clicked, this,
                 [this, session]() { openHostChat(session); });
         rowLayout->addWidget(chatButton, 0, Qt::AlignVCenter);
+        if (session.canOfferFiles()) {
+            auto *sendButton = button(tr("Send file"), "secondary", row);
+            sendButton->setIcon(
+                Icons::pixmap(Icons::Name::Send, palette().color(QPalette::WindowText).name(), 13));
+            sendButton->setIconSize(QSize(14, 14));
+            sendButton->setToolTip(tr("Send one or more files to this remote session"));
+            sendButton->setEnabled(!m_hostFileSend.active);
+            connect(sendButton, &QPushButton::clicked, this, [this, session]() {
+                if (m_hostFileSend.active || !m_host) {
+                    return;
+                }
+                const QString name = session.controllerName.trimmed().isEmpty()
+                    ? tr("the remote PC")
+                    : session.controllerName.trimmed();
+                const QStringList paths = QFileDialog::getOpenFileNames(
+                    this, tr("Send files to %1").arg(name), QString(), tr("All files (*)"));
+                if (!paths.isEmpty()) {
+                    const QString sessionId = session.id;
+                    QTimer::singleShot(0, this,
+                                       [this, sessionId, name, paths]() {
+                                           sendHostFiles(sessionId, name, paths);
+                                       });
+                }
+            });
+            rowLayout->addWidget(sendButton, 0, Qt::AlignVCenter);
+        }
         auto *endButton = button(tr("Disconnect"), "dangerOutline", row);
         connect(endButton, &QPushButton::clicked, this, [this, id = session.id]() {
             if (m_host) {
@@ -1885,6 +1953,322 @@ void MainWindow::openHostChat(const ActiveHostSession &session)
     dialog->show();
     dialog->raise();
     dialog->activateWindow();
+}
+
+void MainWindow::sendHostFiles(const QString &sessionId, const QString &controllerName,
+                               const QStringList &paths)
+{
+    if (m_hostFileSend.active || paths.isEmpty() || !m_host) {
+        return;
+    }
+    m_hostFileSend = HostFileSendState {};
+    m_hostFileSend.active = true;
+    m_hostFileSend.sessionId = sessionId;
+    m_hostFileSend.controllerName = controllerName.trimmed().isEmpty()
+        ? tr("the remote PC")
+        : controllerName.trimmed();
+    m_hostFileSend.queue = paths;
+    m_hostFileSend.total = paths.size();
+    m_hostFileSend.statusText = tr("Preparing to send files to %1…").arg(m_hostFileSend.controllerName);
+    refreshHostFileSendUi();
+    refreshHostSessions();
+    startNextHostFile();
+}
+
+void MainWindow::startNextHostFile()
+{
+    if (!m_hostFileSend.active) {
+        return;
+    }
+    while (true) {
+        if (m_hostFileSend.queue.isEmpty()) {
+            finishHostFileSend();
+            return;
+        }
+        ActiveHostSession session;
+        if (m_host) {
+            const QList<ActiveHostSession> sessions = m_host->status().sessions;
+            for (const ActiveHostSession &candidate : sessions) {
+                if (candidate.id == m_hostFileSend.sessionId) {
+                    session = candidate;
+                    break;
+                }
+            }
+        }
+        if (session.id.isEmpty() || !session.canOfferFiles()) {
+            abortHostFileSendForSession();
+            return;
+        }
+        const QString path = m_hostFileSend.queue.takeFirst();
+        const QFileInfo info(path);
+        m_hostFileSend.currentPath = path;
+        m_hostFileSend.currentName = info.fileName().isEmpty() ? path : info.fileName();
+        m_hostFileSend.bytes = 0;
+        m_hostFileSend.totalBytes = qMax<qint64>(0, info.size());
+        m_hostFileSend.percent = 0;
+        m_hostFileSend.paused = false;
+        m_hostFileSend.starting = true;
+        m_hostFileSend.startingError.clear();
+        QString error;
+        const bool ok = m_host->sendFile(m_hostFileSend.sessionId, path, &error);
+        m_hostFileSend.starting = false;
+        if (!ok) {
+            const QString detail = !m_hostFileSend.startingError.isEmpty()
+                ? m_hostFileSend.startingError
+                : (error.trimmed().isEmpty() ? tr("The file could not be sent.") : error.trimmed());
+            m_hostFileSend.startingError.clear();
+            ++m_hostFileSend.failed;
+            m_hostFileSend.lastError =
+                QStringLiteral("%1: %2").arg(m_hostFileSend.currentName, detail);
+            m_hostFileSend.failedPaths.append(path);
+            m_hostFileSend.currentPath.clear();
+            m_hostFileSend.currentName.clear();
+            continue;
+        }
+        m_hostFileSend.startingError.clear();
+        const int ordinal = m_hostFileSend.sent + m_hostFileSend.failed + 1;
+        m_hostFileSend.statusText = m_hostFileSend.total <= 1
+            ? tr("Sending %1 to %2…").arg(m_hostFileSend.currentName, m_hostFileSend.controllerName)
+            : tr("Sending %1 (%2/%3) to %4…")
+                  .arg(m_hostFileSend.currentName)
+                  .arg(ordinal)
+                  .arg(m_hostFileSend.total)
+                  .arg(m_hostFileSend.controllerName);
+        refreshHostFileSendUi();
+        return;
+    }
+}
+
+void MainWindow::finishHostFileSend()
+{
+    m_hostFileSend.active = false;
+    m_hostFileSend.paused = false;
+    m_hostFileSend.currentPath.clear();
+    m_hostFileSend.currentName.clear();
+    m_hostFileSend.bytes = 0;
+    m_hostFileSend.totalBytes = 0;
+    m_hostFileSend.percent = 0;
+    if (m_hostFileSend.failed == 0 && m_hostFileSend.sent == m_hostFileSend.total) {
+        m_hostFileSend.statusText = m_hostFileSend.total <= 1
+            ? tr("File sent to %1.").arg(m_hostFileSend.controllerName)
+            : tr("Sent %1 files to %2.").arg(m_hostFileSend.sent).arg(m_hostFileSend.controllerName);
+        m_hostFileSend.lastError.clear();
+    } else if (m_hostFileSend.sent == 0) {
+        m_hostFileSend.statusText = tr("File not sent: %1")
+            .arg(m_hostFileSend.lastError.isEmpty() ? tr("the file could not be sent.")
+                                                    : m_hostFileSend.lastError);
+    } else {
+        m_hostFileSend.statusText = tr("Sent %1 of %2 files to %3; %4 failed.")
+                                        .arg(m_hostFileSend.sent)
+                                        .arg(m_hostFileSend.total)
+                                        .arg(m_hostFileSend.controllerName)
+                                        .arg(m_hostFileSend.failed);
+    }
+    refreshHostFileSendUi();
+    refreshHostSessions();
+}
+
+void MainWindow::abortHostFileSendForSession()
+{
+    if (!m_hostFileSend.active) {
+        return;
+    }
+    m_hostFileSend.active = false;
+    m_hostFileSend.paused = false;
+    m_hostFileSend.queue.clear();
+    m_hostFileSend.failedPaths.clear();
+    m_hostFileSend.currentPath.clear();
+    m_hostFileSend.currentName.clear();
+    m_hostFileSend.bytes = 0;
+    m_hostFileSend.totalBytes = 0;
+    m_hostFileSend.percent = 0;
+    m_hostFileSend.statusText = tr("File send failed: the session ended.");
+    refreshHostFileSendUi();
+}
+
+void MainWindow::onHostFileSendProgress(const QString &sessionId, qint64 bytes, qint64 total)
+{
+    if (!m_hostFileSend.active || m_hostFileSend.starting || sessionId != m_hostFileSend.sessionId) {
+        return;
+    }
+    m_hostFileSend.bytes = qMax<qint64>(0, bytes);
+    m_hostFileSend.totalBytes = qMax<qint64>(0, total);
+    m_hostFileSend.percent = m_hostFileSend.totalBytes > 0
+        ? static_cast<int>(qBound<qint64>(qint64(0), m_hostFileSend.bytes * 100 / m_hostFileSend.totalBytes,
+                                          qint64(100)))
+        : 0;
+    const QString bytesText = tr("%1 / %2")
+                                  .arg(SessionDiagnostics::formatBytes(m_hostFileSend.bytes),
+                                       SessionDiagnostics::formatBytes(m_hostFileSend.totalBytes));
+    const int ordinal = m_hostFileSend.sent + m_hostFileSend.failed + 1;
+    const QString target = m_hostFileSend.total <= 1
+        ? m_hostFileSend.currentName
+        : tr("%1 (%2/%3)").arg(m_hostFileSend.currentName).arg(ordinal).arg(m_hostFileSend.total);
+    const QString verb = m_hostFileSend.paused ? tr("Paused") : tr("Sending");
+    m_hostFileSend.statusText = tr("%1 %2 to %3 · %4% · %5")
+                                    .arg(verb, target, m_hostFileSend.controllerName)
+                                    .arg(m_hostFileSend.percent)
+                                    .arg(bytesText);
+    refreshHostFileSendUi();
+}
+
+void MainWindow::onHostFileSendFinished(const QString &sessionId, const QString &name, bool ok,
+                                        const QString &message)
+{
+    if (m_hostFileSend.starting) {
+        if (sessionId == m_hostFileSend.sessionId && !ok && !message.trimmed().isEmpty()) {
+            m_hostFileSend.startingError = message.trimmed();
+        }
+        return;
+    }
+    if (!m_hostFileSend.active || sessionId != m_hostFileSend.sessionId) {
+        return;
+    }
+    if (m_hostFileSend.canceling) {
+        if (!m_hostFileSend.currentPath.isEmpty()) {
+            m_hostFileSend.failedPaths.append(m_hostFileSend.currentPath);
+        }
+        m_hostFileSend.failedPaths.append(m_hostFileSend.queue);
+        m_hostFileSend.queue.clear();
+        m_hostFileSend.active = false;
+        m_hostFileSend.paused = false;
+        m_hostFileSend.currentPath.clear();
+        m_hostFileSend.currentName.clear();
+        m_hostFileSend.bytes = 0;
+        m_hostFileSend.totalBytes = 0;
+        m_hostFileSend.percent = 0;
+        m_hostFileSend.statusText = m_hostFileSend.sent > 0
+            ? tr("File send canceled after %1 of %2 files.")
+                  .arg(m_hostFileSend.sent)
+                  .arg(m_hostFileSend.total)
+            : tr("File send canceled.");
+        refreshHostFileSendUi();
+        refreshHostSessions();
+        return;
+    }
+    if (ok) {
+        ++m_hostFileSend.sent;
+    } else {
+        ++m_hostFileSend.failed;
+        const QString fileName = !name.trimmed().isEmpty() ? name : m_hostFileSend.currentName;
+        m_hostFileSend.lastError = QStringLiteral("%1: %2")
+                                       .arg(fileName,
+                                            message.trimmed().isEmpty() ? tr("the file was not sent.")
+                                                                        : message.trimmed());
+        if (!m_hostFileSend.currentPath.isEmpty()) {
+            m_hostFileSend.failedPaths.append(m_hostFileSend.currentPath);
+        }
+    }
+    m_hostFileSend.currentPath.clear();
+    m_hostFileSend.currentName.clear();
+    m_hostFileSend.bytes = 0;
+    m_hostFileSend.totalBytes = 0;
+    m_hostFileSend.percent = 0;
+    m_hostFileSend.paused = false;
+    startNextHostFile();
+}
+
+void MainWindow::togglePauseHostFileSend()
+{
+    if (!m_hostFileSend.active || !m_host) {
+        return;
+    }
+    const bool paused = !m_hostFileSend.paused;
+    if (!m_host->setFileSendPaused(m_hostFileSend.sessionId, paused)) {
+        return;
+    }
+    m_hostFileSend.paused = paused;
+    if (!m_hostFileSend.currentName.isEmpty()) {
+        onHostFileSendProgress(m_hostFileSend.sessionId, m_hostFileSend.bytes, m_hostFileSend.totalBytes);
+    } else {
+        refreshHostFileSendUi();
+    }
+}
+
+void MainWindow::cancelHostFileSend()
+{
+    if (!m_hostFileSend.active || !m_host) {
+        return;
+    }
+    m_hostFileSend.canceling = true;
+    QString error;
+    const bool ok = m_host->cancelFileSend(m_hostFileSend.sessionId, &error);
+    m_hostFileSend.canceling = false;
+    if (!ok && m_hostFileSend.active) {
+        // The transfer may have completed just before the cancel request; let its
+        // completion handler settle the UI state.
+        refreshHostFileSendUi();
+    }
+}
+
+void MainWindow::retryHostFileSend()
+{
+    if (m_hostFileSend.active || m_hostFileSend.failedPaths.isEmpty() || !m_host) {
+        return;
+    }
+    bool sessionActive = false;
+    const QList<ActiveHostSession> sessions = m_host->status().sessions;
+    for (const ActiveHostSession &session : sessions) {
+        if (session.id == m_hostFileSend.sessionId && session.canOfferFiles()) {
+            sessionActive = true;
+            break;
+        }
+    }
+    if (!sessionActive) {
+        return;
+    }
+    const QString sessionId = m_hostFileSend.sessionId;
+    const QString controllerName = m_hostFileSend.controllerName;
+    const QStringList paths = m_hostFileSend.failedPaths;
+    sendHostFiles(sessionId, controllerName, paths);
+}
+
+void MainWindow::dismissHostFileSend()
+{
+    if (m_hostFileSend.active) {
+        return;
+    }
+    m_hostFileSend = HostFileSendState {};
+    refreshHostFileSendUi();
+}
+
+void MainWindow::refreshHostFileSendUi()
+{
+    if (!m_hostFileSendCard) {
+        return;
+    }
+    const bool visible = m_hostFileSend.active || !m_hostFileSend.statusText.isEmpty();
+    m_hostFileSendCard->setVisible(visible);
+    if (!visible) {
+        return;
+    }
+    if (m_hostFileSend.active) {
+        m_hostFileSendTitle->setText(m_hostFileSend.paused
+                                         ? tr("Paused sending to %1").arg(m_hostFileSend.controllerName)
+                                         : tr("Sending files to %1").arg(m_hostFileSend.controllerName));
+    } else {
+        m_hostFileSendTitle->setText(tr("Host file transfer"));
+    }
+    m_hostFileSendStatus->setText(m_hostFileSend.statusText);
+    m_hostFileSendStatus->setVisible(!m_hostFileSend.statusText.isEmpty());
+    m_hostFileSendProgress->setVisible(m_hostFileSend.active);
+    m_hostFileSendProgress->setValue(qBound(0, m_hostFileSend.percent, 100));
+    m_hostFileSendPauseBtn->setVisible(m_hostFileSend.active);
+    m_hostFileSendPauseBtn->setText(m_hostFileSend.paused ? tr("Resume send") : tr("Pause send"));
+    m_hostFileSendCancelBtn->setVisible(m_hostFileSend.active);
+    bool canRetry = !m_hostFileSend.active && !m_hostFileSend.failedPaths.isEmpty() && m_host;
+    if (canRetry) {
+        canRetry = false;
+        const QList<ActiveHostSession> sessions = m_host->status().sessions;
+        for (const ActiveHostSession &session : sessions) {
+            if (session.id == m_hostFileSend.sessionId && session.canOfferFiles()) {
+                canRetry = true;
+                break;
+            }
+        }
+    }
+    m_hostFileSendRetryBtn->setVisible(canRetry);
+    m_hostFileSendDismissBtn->setVisible(!m_hostFileSend.active);
 }
 
 void MainWindow::refreshAddressBook()

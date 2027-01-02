@@ -517,6 +517,8 @@ void HostService::startRunner(const HostHandshakeResult &result, TransportKind k
             });
     connect(runner, &HostSessionRunner::fileReceived, this, &HostService::sessionFileReceived);
     connect(runner, &HostSessionRunner::fileProgress, this, &HostService::sessionFileProgress);
+    connect(runner, &HostSessionRunner::hostFileSendProgress, this,
+            &HostService::sessionHostFileSendProgress);
     connect(runner, &HostSessionRunner::hostFileSendFinished, this,
             &HostService::sessionHostFileSendFinished);
     connect(runner, &HostSessionRunner::fileOfferRequested, this,
@@ -649,6 +651,30 @@ bool HostService::sendFile(const QString &sessionId, const QString &filePath, QS
         return false;
     }
     return runner->sendFile(filePath, error);
+}
+
+bool HostService::setFileSendPaused(const QString &sessionId, bool paused)
+{
+    HostSessionRunner *runner = m_runners.value(sessionId, nullptr);
+    return runner && runner->setFileSendPaused(paused);
+}
+
+bool HostService::isFileSendPaused(const QString &sessionId) const
+{
+    HostSessionRunner *runner = m_runners.value(sessionId, nullptr);
+    return runner && runner->isFileSendPaused();
+}
+
+bool HostService::cancelFileSend(const QString &sessionId, QString *error)
+{
+    HostSessionRunner *runner = m_runners.value(sessionId, nullptr);
+    if (!runner) {
+        if (error) {
+            *error = QStringLiteral("The session is no longer active.");
+        }
+        return false;
+    }
+    return runner->cancelFileSend(error);
 }
 
 void HostService::closeSession(const QString &sessionId)

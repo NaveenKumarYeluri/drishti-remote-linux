@@ -575,6 +575,52 @@ bool HostSessionRunner::sendFile(const QString &filePath, QString *error)
     return true;
 }
 
+bool HostSessionRunner::setFileSendPaused(bool paused)
+{
+    if (!m_outgoing.active || m_outgoing.batch) {
+        return false;
+    }
+    if (m_outgoing.paused == paused) {
+        return true;
+    }
+    m_outgoing.paused = paused;
+    if (!m_outgoingTimer) {
+        return true;
+    }
+    if (paused) {
+        m_outgoingTimer->stop();
+    } else if (m_outgoing.accepted && m_outgoing.streaming) {
+        m_outgoingTimer->start();
+        onOutgoingTick();
+    }
+    return true;
+}
+
+bool HostSessionRunner::isFileSendPaused() const
+{
+    return m_outgoing.active && !m_outgoing.batch && m_outgoing.paused;
+}
+
+bool HostSessionRunner::cancelFileSend(QString *error)
+{
+    if (!m_outgoing.active || m_outgoing.batch) {
+        if (error) {
+            *error = QStringLiteral("No file send is active.");
+        }
+        return false;
+    }
+    const QString transferId = m_outgoing.transferId;
+    if (m_session && !m_session->isClosed()) {
+        ControlMessage cancel;
+        cancel.type = QString::fromLatin1(ControlTypes::kHostFileCancel);
+        cancel.transferId = transferId;
+        cancel.message = QStringLiteral("The file transfer was canceled.");
+        m_session->sendControl(cancel);
+    }
+    clearOutgoing(QStringLiteral("The file transfer was canceled."), true);
+    return true;
+}
+
 bool HostSessionRunner::computeFileSha256(const QString &path, QString &hex) const
 {
     QFile file(path);
@@ -596,7 +642,8 @@ bool HostSessionRunner::computeFileSha256(const QString &path, QString &hex) con
 
 void HostSessionRunner::onOutgoingTick()
 {
-    if (!m_outgoing.active || !m_outgoing.streaming || m_closed || !m_session || m_session->isClosed()) {
+    if (!m_outgoing.active || !m_outgoing.streaming || m_outgoing.paused || m_closed || !m_session
+        || m_session->isClosed()) {
         return;
     }
     for (int i = 0; i < 16; ++i) {
@@ -617,7 +664,8 @@ void HostSessionRunner::onOutgoingTick()
             return;
         }
         m_outgoing.offset += data.size();
-        emit fileProgress(m_context.sessionId, m_outgoing.transferId, m_outgoing.offset, m_outgoing.fileSize);
+        emit hostFileSendProgress(m_context.sessionId, m_outgoing.transferId, m_outgoing.offset,
+                                  m_outgoing.fileSize);
     }
     if (m_outgoing.offset >= m_outgoing.fileSize) {
         m_outgoing.streaming = false;
@@ -856,10 +904,12 @@ void HostSessionRunner::handleControl(const ControlMessage &msg)
             m_outgoing.accepted = true;
             m_outgoing.streaming = true;
             if (offset > 0) {
-                emit fileProgress(m_context.sessionId, m_outgoing.transferId, offset, m_outgoing.fileSize);
+                emit hostFileSendProgress(m_context.sessionId, m_outgoing.transferId, offset, m_outgoing.fileSize);
             }
-            m_outgoingTimer->start();
-            onOutgoingTick();
+            if (!m_outgoing.paused) {
+                m_outgoingTimer->start();
+                onOutgoingTick();
+            }
         }
     } else if (type == QLatin1String(ControlTypes::kHostFileReject)) {
         if (m_outgoing.active && guidKey(m_outgoing.transferId) == guidKey(msg.transferId)) {

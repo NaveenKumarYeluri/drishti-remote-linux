@@ -45,6 +45,12 @@ public:
 
     /// Offers a local file to the controller (host -> controller).
     bool sendFile(const QString &filePath, QString *error = nullptr);
+    /// Pauses or resumes the active host-to-controller file send between chunks. Returns
+    /// false when no regular outgoing file transfer is active.
+    bool setFileSendPaused(bool paused);
+    bool isFileSendPaused() const;
+    /// Cancels the active host-to-controller file send and notifies the controller.
+    bool cancelFileSend(QString *error = nullptr);
     /// Sends an in-session chat message; returns false when invalid.
     bool sendChat(const QString &raw, QString *error = nullptr);
     /// Updates the host's auto-accept preference for future controller file offers (active
@@ -64,6 +70,8 @@ signals:
     void unreadChatCountChanged(const QString &sessionId, int count);
     void fileReceived(const QString &sessionId, const QString &path);
     void fileProgress(const QString &sessionId, const QString &transferId, qint64 bytes, qint64 total);
+    void hostFileSendProgress(const QString &sessionId, const QString &transferId, qint64 bytes,
+                              qint64 total);
     void hostFileSendFinished(const QString &sessionId, const QString &fileName, bool ok,
                               const QString &message);
     void fileOfferRequested(drishti::HostFileOfferPrompt *prompt);
@@ -108,6 +116,7 @@ private:
         qint64 offset = 0;
         bool accepted = false;
         bool streaming = false;
+        bool paused = false;
         std::unique_ptr<QFile> file;
         QString clipboardGroup;
         bool clipboardLast = false;
