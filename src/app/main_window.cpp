@@ -1553,8 +1553,9 @@ void MainWindow::refreshHosting()
 
     QStringList details;
     if (status.directListening) {
-        const auto endpoints = EndpointParser::formatDirectEndpoints(EndpointParser::localIPv4Addresses(),
-                                                                    status.directPort);
+        const QStringList localAddresses = EndpointParser::localIPv4Addresses()
+            + EndpointParser::localIPv6Addresses();
+        const auto endpoints = EndpointParser::formatDirectEndpoints(localAddresses, status.directPort);
         details.append(endpoints.isEmpty() ? tr("Direct port: %1").arg(status.directPort)
                                           : tr("Direct: %1").arg(endpoints.join(QStringLiteral(", "))));
     } else if (!status.directError.isEmpty()) {

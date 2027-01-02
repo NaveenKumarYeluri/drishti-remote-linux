@@ -87,6 +87,7 @@ private:
     QDateTime m_codeExpiryUtc;
 
     QTcpServer *m_tcpServer = nullptr;
+    QTcpServer *m_tcpServerV4 = nullptr;
     LanDiscoveryAnnouncer *m_announcer = nullptr;
     RelayClient *m_relay = nullptr;
     QTimer *m_codeTimer = nullptr;

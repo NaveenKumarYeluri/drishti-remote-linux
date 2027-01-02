@@ -15,7 +15,10 @@ public:
     static bool tryNormalizeRelayUrl(const QString &input, QUrl &url);
     /// Local IPv4 addresses other LAN devices can use to reach this PC (loopback/link-local excluded).
     static QStringList localIPv4Addresses();
-    /// Formats addresses as "ip:port"; private LAN ranges come first, invalid entries are dropped.
+    /// Local IPv6 global-unicast and unique-local addresses reachable by other devices.
+    static QStringList localIPv6Addresses();
+    /// Formats addresses as "ip:port" or "[ipv6]:port"; private IPv4 first, then public IPv4,
+    /// unique-local IPv6, and global IPv6. Invalid, loopback, and link-local entries are dropped.
     static QStringList formatDirectEndpoints(const QStringList &addresses, int port);
 };
 

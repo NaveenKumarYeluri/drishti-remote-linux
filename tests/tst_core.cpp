@@ -770,6 +770,125 @@ private slots:
         QVERIFY(!EndpointParser::tryNormalizeRelayUrl(QString(), url));
     }
 
+    void endpointFormatting()
+    {
+        const QStringList addresses = {
+            QStringLiteral("192.168.1.20"), QStringLiteral("8.8.8.8"),
+            QStringLiteral("fd00::1234"), QStringLiteral("2001:db8::5"),
+            QStringLiteral("10.20.30.40"), QStringLiteral("172.20.0.5"),
+            QStringLiteral("192.168.1.50"), QStringLiteral("::ffff:192.168.1.50"),
+            QStringLiteral("127.0.0.1"), QStringLiteral("169.254.10.20"),
+            QStringLiteral("fe80::1"), QStringLiteral("::1"), QStringLiteral("not-an-address"),
+        };
+        const QStringList expected = {
+            QStringLiteral("192.168.1.20:47821"), QStringLiteral("10.20.30.40:47821"),
+            QStringLiteral("172.20.0.5:47821"), QStringLiteral("192.168.1.50:47821"),
+            QStringLiteral("8.8.8.8:47821"), QStringLiteral("[fd00::1234]:47821"),
+            QStringLiteral("[2001:db8::5]:47821"),
+        };
+        QCOMPARE(EndpointParser::formatDirectEndpoints(addresses, 47821), expected);
+        QVERIFY(EndpointParser::formatDirectEndpoints(addresses, 0).isEmpty());
+        QVERIFY(EndpointParser::formatDirectEndpoints(
+                    {QStringLiteral("127.0.0.1"), QStringLiteral("fe80::1"), QStringLiteral("::1")}, 47821)
+                    .isEmpty());
+        QString ipv6Host;
+        int ipv6Port = 0;
+        QVERIFY(EndpointParser::tryParseDirectAddress(QStringLiteral("[fd00::1234]:47821"), 0, ipv6Host,
+                                                      ipv6Port));
+        QCOMPARE(ipv6Host, QStringLiteral("fd00::1234"));
+        QCOMPARE(ipv6Port, 47821);
+        QVERIFY(EndpointParser::localIPv4Addresses().filter(QStringLiteral("127.0.0.1")).isEmpty());
+    }
+
+    void tcpTransportHappyEyeballs()
+    {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        const quint16 port = server.serverPort();
+
+        // A non-responsive first address must not block the second one beyond the stagger delay.
+        TcpTransport *client = TcpTransport::connectToAddresses(
+            {QHostAddress(QStringLiteral("192.0.2.1")), QHostAddress(QHostAddress::LocalHost)}, port, 40);
+        QSignalSpy closedSpy(client, &Transport::closed);
+        QTRY_VERIFY_WITH_TIMEOUT(server.hasPendingConnections(), 3000);
+        QTcpSocket *accepted = server.nextPendingConnection();
+        QVERIFY(accepted);
+        QTRY_VERIFY_WITH_TIMEOUT(client->isOpen(), 3000);
+        QCOMPARE(closedSpy.count(), 0);
+        client->close();
+        accepted->close();
+        accepted->deleteLater();
+        delete client;
+
+        // A refused first address advances immediately even when the stagger delay is large.
+        TcpTransport *fallback = TcpTransport::connectToAddresses(
+            {QHostAddress(QHostAddress::LocalHostIPv6), QHostAddress(QHostAddress::LocalHost)}, port, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(server.hasPendingConnections(), 3000);
+        QTcpSocket *accepted2 = server.nextPendingConnection();
+        QVERIFY(accepted2);
+        QTRY_VERIFY_WITH_TIMEOUT(fallback->isOpen(), 2000);
+        fallback->close();
+        accepted2->close();
+        accepted2->deleteLater();
+        delete fallback;
+
+        // Exhausting every candidate emits connection_failed.
+        QTcpServer probe;
+        QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+        const quint16 unusedPort = probe.serverPort();
+        probe.close();
+        TcpTransport *failed = TcpTransport::connectToAddresses(
+            {QHostAddress(QHostAddress::LocalHost)}, unusedPort, 40);
+        QSignalSpy failedClosedSpy(failed, &Transport::closed);
+        QTRY_COMPARE_WITH_TIMEOUT(failedClosedSpy.count(), 1, 3000);
+        QCOMPARE(failedClosedSpy.at(0).at(0).toString(), QStringLiteral("connection_failed"));
+        QVERIFY(!failed->isOpen());
+        delete failed;
+
+        // Invalid input fails asynchronously with the same close reason.
+        TcpTransport *invalid = TcpTransport::connectToHost(QStringLiteral(" "), 47821);
+        QSignalSpy invalidClosedSpy(invalid, &Transport::closed);
+        QTRY_COMPARE_WITH_TIMEOUT(invalidClosedSpy.count(), 1, 1000);
+        QCOMPARE(invalidClosedSpy.at(0).at(0).toString(), QStringLiteral("connection_failed"));
+        delete invalid;
+
+        // Closing while attempts are outstanding cancels them without a late connection.
+        TcpTransport *cancel = TcpTransport::connectToAddresses(
+            {QHostAddress(QStringLiteral("192.0.2.1"))}, 47821, 10);
+        QSignalSpy cancelClosedSpy(cancel, &Transport::closed);
+        cancel->close(QStringLiteral("cancelled"));
+        QCOMPARE(cancelClosedSpy.count(), 1);
+        QCOMPARE(cancelClosedSpy.at(0).at(0).toString(), QStringLiteral("cancelled"));
+        QTest::qWait(100);
+        QCOMPARE(cancelClosedSpy.count(), 1);
+        QVERIFY(!cancel->isOpen());
+        delete cancel;
+    }
+
+    void tcpTransportIPv6Loopback()
+    {
+        QTcpServer server;
+        if (!server.listen(QHostAddress::LocalHostIPv6, 0)) {
+            QSKIP("IPv6 loopback is unavailable in this environment");
+        }
+        TcpTransport *client = TcpTransport::connectToHost(QStringLiteral("[::1]"), server.serverPort());
+        QTRY_VERIFY_WITH_TIMEOUT(server.hasPendingConnections(), 3000);
+        QTcpSocket *serverSocket = server.nextPendingConnection();
+        QVERIFY(serverSocket);
+        TcpTransport *peer = TcpTransport::fromConnectedSocket(serverSocket);
+        QTRY_VERIFY_WITH_TIMEOUT(client->isOpen(), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(peer->isOpen(), 3000);
+        QSignalSpy peerSpy(peer, &Transport::frameReceived);
+        QVERIFY(client->sendText(QStringLiteral("नमस्ते Meera")));
+        QTRY_COMPARE(peerSpy.count(), 1);
+        const auto frame = qvariant_cast<TransportFrame>(peerSpy.at(0).at(0));
+        QCOMPARE(frame.text, QStringLiteral("नमस्ते Meera"));
+        client->close();
+        peer->close();
+        delete client;
+        delete peer;
+    }
+
     void tcpTransportFraming()
     {
         QTcpServer server;
@@ -1661,6 +1780,54 @@ private slots:
         SessionDiagnostics waiting;
         QVERIFY(waiting.toText().contains(QStringLiteral("Quality: Unknown (no ping response yet)")));
         QVERIFY(waiting.toText().contains(QStringLiteral("Stream: waiting for video")));
+    }
+
+    void hostDirectListenerDualStack()
+    {
+        QTcpServer ipv6Probe;
+        const bool ipv6Available = ipv6Probe.listen(QHostAddress::AnyIPv6, 0);
+        if (ipv6Available) {
+            ipv6Probe.close();
+        }
+        QTcpServer ipv4Probe;
+        QVERIFY(ipv4Probe.listen(QHostAddress::AnyIPv4, 0));
+        const int port = ipv4Probe.serverPort();
+        ipv4Probe.close();
+
+        FakeScreen screen;
+        FakeInput input;
+        FakeClipboard clipboard;
+        HostOptions hostOptions;
+        hostOptions.deviceId = QStringLiteral("123456789");
+        hostOptions.displayName = QStringLiteral("Meera-PC");
+        hostOptions.directPort = port;
+        hostOptions.listenAddress = QStringLiteral("0.0.0.0");
+        hostOptions.enableRelay = false;
+        hostOptions.enableLanDiscovery = false;
+        hostOptions.enableP2P = false;
+        hostOptions.screen = &screen;
+        hostOptions.input = &input;
+        hostOptions.clipboard = &clipboard;
+
+        HostService host(hostOptions);
+        host.start();
+        QVERIFY(host.status().directListening);
+        QCOMPARE(host.status().directPort, port);
+
+        QTcpSocket v4;
+        v4.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(port));
+        QVERIFY(v4.waitForConnected(2000));
+        if (ipv6Available) {
+            QTcpSocket v6;
+            v6.connectToHost(QHostAddress::LocalHostIPv6, static_cast<quint16>(port));
+            QVERIFY(v6.waitForConnected(2000));
+            QTest::qWait(50);
+            v6.disconnectFromHost();
+        }
+        QTest::qWait(50);
+        v4.disconnectFromHost();
+        host.stop();
+        QVERIFY(!host.status().directListening);
     }
 
     void hostControllerDirectIntegration()

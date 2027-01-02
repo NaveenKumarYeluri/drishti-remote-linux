@@ -147,11 +147,38 @@ void HostService::start()
     m_codeTimer->start(m_options.codeRotationIntervalMs);
 
     if (m_options.enableDirectListener) {
-        m_tcpServer = new QTcpServer(this);
-        connect(m_tcpServer, &QTcpServer::newConnection, this, &HostService::onDirectNewConnection);
-        if (!m_tcpServer->listen(QHostAddress(m_options.listenAddress),
-                                 static_cast<quint16>(m_options.directPort))) {
-            // Keep service running; direct listener failure is surfaced via status.
+        const QHostAddress requested(m_options.listenAddress);
+        const bool wildcard = requested.isNull() || requested == QHostAddress::AnyIPv4
+            || requested == QHostAddress::AnyIPv6;
+        const quint16 requestedPort = static_cast<quint16>(m_options.directPort);
+        auto createServer = [this]() {
+            auto *server = new QTcpServer(this);
+            connect(server, &QTcpServer::newConnection, this, &HostService::onDirectNewConnection);
+            return server;
+        };
+        if (!wildcard) {
+            m_tcpServer = createServer();
+            m_tcpServer->listen(requested, requestedPort);
+        } else {
+            // Prefer an IPv6 wildcard listener and pair it with an IPv4 listener on the same
+            // port so direct connections work over either address family.
+            QTcpServer *v6 = createServer();
+            if (v6->listen(QHostAddress::AnyIPv6, requestedPort)) {
+                m_tcpServer = v6;
+                const quint16 actualPort = v6->serverPort();
+                m_tcpServerV4 = createServer();
+                if (!m_tcpServerV4->listen(QHostAddress::AnyIPv4, actualPort)) {
+                    // Some platforms enable dual-stack on the IPv6 socket; the IPv4 bind then
+                    // conflicts with it. Keep the working IPv6 listener in that case.
+                    m_tcpServerV4->deleteLater();
+                    m_tcpServerV4 = nullptr;
+                }
+            } else {
+                v6->deleteLater();
+                QTcpServer *v4 = createServer();
+                v4->listen(QHostAddress::AnyIPv4, requestedPort);
+                m_tcpServer = v4;
+            }
         }
     }
     ensureDiscovery();
@@ -174,6 +201,11 @@ void HostService::stop()
         m_tcpServer->close();
         m_tcpServer->deleteLater();
         m_tcpServer = nullptr;
+    }
+    if (m_tcpServerV4) {
+        m_tcpServerV4->close();
+        m_tcpServerV4->deleteLater();
+        m_tcpServerV4 = nullptr;
     }
     if (m_announcer) {
         m_announcer->stop();
@@ -255,22 +287,26 @@ void HostService::onCodeRotation()
 
 void HostService::onDirectNewConnection()
 {
-    if (!m_tcpServer) {
-        return;
-    }
-    while (QTcpSocket *socket = m_tcpServer->nextPendingConnection()) {
-        if (!m_options.allowIncoming) {
-            socket->disconnectFromHost();
-            socket->deleteLater();
-            continue;
+    const auto drain = [this](QTcpServer *server) {
+        if (!server) {
+            return;
         }
-        TcpTransport *transport = TcpTransport::fromConnectedSocket(socket, this);
-        if (!transport) {
-            socket->deleteLater();
-            continue;
+        while (QTcpSocket *socket = server->nextPendingConnection()) {
+            if (!m_options.allowIncoming) {
+                socket->disconnectFromHost();
+                socket->deleteLater();
+                continue;
+            }
+            TcpTransport *transport = TcpTransport::fromConnectedSocket(socket, this);
+            if (!transport) {
+                socket->deleteLater();
+                continue;
+            }
+            handleIncomingTransport(transport);
         }
-        handleIncomingTransport(transport);
-    }
+    };
+    drain(m_tcpServer);
+    drain(m_tcpServerV4);
 }
 
 void HostService::handleIncomingTransport(Transport *transport, const QString &relayName)

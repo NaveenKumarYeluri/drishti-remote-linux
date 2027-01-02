@@ -1,7 +1,10 @@
 #include "core/transport/tcp_transport.h"
 
 #include <QHostAddress>
+#include <QHostInfo>
+#include <QPointer>
 #include <QTcpSocket>
+#include <QTimer>
 #include <QtEndian>
 
 namespace drishti {
@@ -10,6 +13,9 @@ TcpTransport::TcpTransport(QTcpSocket *socket, QObject *parent)
     : Transport(parent)
     , m_socket(socket)
 {
+    if (!m_socket) {
+        return;
+    }
     m_socket->setParent(this);
     connect(m_socket, &QTcpSocket::connected, this, &TcpTransport::onConnected);
     connect(m_socket, &QTcpSocket::readyRead, this, &TcpTransport::onReadyRead);
@@ -31,13 +37,189 @@ TcpTransport *TcpTransport::fromConnectedSocket(QTcpSocket *socket, QObject *par
     return transport;
 }
 
+TcpTransport *TcpTransport::connectToAddresses(const QList<QHostAddress> &addresses, int port, int staggerMs,
+                                               QObject *parent)
+{
+    auto *transport = new TcpTransport(nullptr, parent);
+    QList<QHostAddress> usable;
+    for (const QHostAddress &address : addresses) {
+        if (!address.isNull()) {
+            usable.append(address);
+        }
+    }
+    if (usable.isEmpty() || port < 1 || port > 65535) {
+        QTimer::singleShot(0, transport, [transport]() { transport->failClosed(QStringLiteral("connection_failed")); });
+        return transport;
+    }
+    transport->startConnecting(usable, static_cast<quint16>(port), staggerMs);
+    return transport;
+}
+
 TcpTransport *TcpTransport::connectToHost(const QString &host, int port, QObject *parent)
 {
-    auto *socket = new QTcpSocket();
-    auto *transport = new TcpTransport(socket, parent);
-    socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
-    socket->connectToHost(host.trimmed(), static_cast<quint16>(port));
+    QString trimmed = host.trimmed();
+    if (trimmed.startsWith(QLatin1Char('[')) && trimmed.endsWith(QLatin1Char(']'))) {
+        trimmed = trimmed.mid(1, trimmed.size() - 2);
+    }
+    if (trimmed.isEmpty() || port < 1 || port > 65535) {
+        auto *transport = new TcpTransport(nullptr, parent);
+        QTimer::singleShot(0, transport, [transport]() { transport->failClosed(QStringLiteral("connection_failed")); });
+        return transport;
+    }
+
+    QHostAddress literal;
+    if (literal.setAddress(trimmed)) {
+        return connectToAddresses({literal}, port, kHappyEyeballsStaggerMs, parent);
+    }
+
+    auto *transport = new TcpTransport(nullptr, parent);
+    QPointer<TcpTransport> guard(transport);
+    QHostInfo::lookupHost(trimmed, transport, [guard, port](const QHostInfo &info) {
+        if (!guard || guard->m_closedEmitted) {
+            return;
+        }
+        if (info.error() != QHostInfo::NoError || info.addresses().isEmpty()) {
+            QTimer::singleShot(0, guard.data(),
+                               [guard]() {
+                                   if (guard) {
+                                       guard->failClosed(QStringLiteral("connection_failed"));
+                                   }
+                               });
+            return;
+        }
+        guard->startConnecting(info.addresses(), static_cast<quint16>(port), kHappyEyeballsStaggerMs);
+    });
     return transport;
+}
+
+void TcpTransport::startConnecting(const QList<QHostAddress> &addresses, quint16 port, int staggerMs)
+{
+    m_connecting = true;
+    m_addresses = addresses;
+    m_connectPort = port;
+    m_nextAddressIndex = 0;
+    if (!m_staggerTimer) {
+        m_staggerTimer = new QTimer(this);
+        m_staggerTimer->setSingleShot(true);
+        connect(m_staggerTimer, &QTimer::timeout, this, &TcpTransport::startNextAttempt);
+    }
+    m_staggerTimer->setInterval(qMax(0, staggerMs));
+    startNextAttempt();
+}
+
+void TcpTransport::startNextAttempt()
+{
+    if (!m_connecting || m_socket) {
+        return;
+    }
+    if (m_nextAddressIndex >= m_addresses.size()) {
+        if (m_staggerTimer) {
+            m_staggerTimer->stop();
+        }
+        if (m_attempts.isEmpty()) {
+            m_connecting = false;
+            failClosed(QStringLiteral("connection_failed"));
+        }
+        return;
+    }
+
+    const QHostAddress address = m_addresses.at(m_nextAddressIndex++);
+    auto *socket = new QTcpSocket(this);
+    m_attempts.append(socket);
+    connect(socket, &QTcpSocket::connected, this, [this, socket]() { handleAttemptConnected(socket); });
+    connect(socket, &QTcpSocket::errorOccurred, this,
+            [this, socket](QAbstractSocket::SocketError) { handleAttemptFailed(socket); });
+    socket->connectToHost(address, m_connectPort);
+
+    if (m_staggerTimer) {
+        if (m_nextAddressIndex < m_addresses.size()) {
+            m_staggerTimer->start();
+        } else {
+            m_staggerTimer->stop();
+        }
+    }
+}
+
+void TcpTransport::handleAttemptConnected(QTcpSocket *socket)
+{
+    if (!m_connecting || m_socket) {
+        socket->disconnect(this);
+        socket->abort();
+        socket->deleteLater();
+        return;
+    }
+    m_connecting = false;
+    if (m_staggerTimer) {
+        m_staggerTimer->stop();
+    }
+    m_addresses.clear();
+    const QList<QTcpSocket *> attempts = m_attempts;
+    m_attempts.clear();
+    for (QTcpSocket *other : attempts) {
+        if (!other) {
+            continue;
+        }
+        other->disconnect(this);
+        if (other != socket) {
+            other->abort();
+            other->deleteLater();
+        }
+    }
+    socket->disconnect(this);
+    m_socket = socket;
+    m_socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+    connect(m_socket, &QTcpSocket::readyRead, this, &TcpTransport::onReadyRead);
+    connect(m_socket, &QTcpSocket::disconnected, this, &TcpTransport::onDisconnected);
+    connect(m_socket, &QTcpSocket::errorOccurred, this, &TcpTransport::onSocketError);
+    onConnected();
+}
+
+void TcpTransport::handleAttemptFailed(QTcpSocket *socket)
+{
+    if (!socket) {
+        return;
+    }
+    m_attempts.removeAll(socket);
+    socket->disconnect(this);
+    socket->deleteLater();
+    if (!m_connecting || m_socket) {
+        return;
+    }
+    if (m_nextAddressIndex < m_addresses.size()) {
+        if (m_staggerTimer) {
+            m_staggerTimer->stop();
+        }
+        startNextAttempt();
+        return;
+    }
+    if (m_attempts.isEmpty()) {
+        if (m_staggerTimer) {
+            m_staggerTimer->stop();
+        }
+        m_connecting = false;
+        failClosed(QStringLiteral("connection_failed"));
+    }
+}
+
+void TcpTransport::cancelPendingAttempts()
+{
+    m_connecting = false;
+    if (m_staggerTimer) {
+        m_staggerTimer->stop();
+    }
+    m_addresses.clear();
+    const QList<QTcpSocket *> attempts = m_attempts;
+    m_attempts.clear();
+    for (QTcpSocket *socket : attempts) {
+        if (!socket) {
+            continue;
+        }
+        socket->disconnect(this);
+        if (socket != m_socket) {
+            socket->abort();
+        }
+        socket->deleteLater();
+    }
 }
 
 bool TcpTransport::isOpen() const
@@ -47,13 +229,13 @@ bool TcpTransport::isOpen() const
 
 void TcpTransport::onConnected()
 {
-    if (m_closedEmitted) {
+    if (m_closedEmitted || !m_socket) {
         return;
     }
     m_open = true;
     m_socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
     emit connected();
-    if (m_socket->bytesAvailable() > 0) {
+    if (m_socket && m_socket->bytesAvailable() > 0) {
         onReadyRead();
     }
 }
@@ -131,7 +313,7 @@ void TcpTransport::onSocketError(QAbstractSocket::SocketError error)
 {
     if (error == QAbstractSocket::RemoteHostClosedError) {
         failClosed(QStringLiteral("connection_closed"));
-    } else if (!m_open || m_socket->state() != QAbstractSocket::ConnectedState) {
+    } else if (!m_open || !m_socket || m_socket->state() != QAbstractSocket::ConnectedState) {
         failClosed(QStringLiteral("connection_failed"));
     } else {
         failClosed(QStringLiteral("connection_lost"));
@@ -140,6 +322,7 @@ void TcpTransport::onSocketError(QAbstractSocket::SocketError error)
 
 void TcpTransport::failClosed(const QString &reason)
 {
+    cancelPendingAttempts();
     m_open = false;
     if (m_closedEmitted) {
         return;
@@ -150,6 +333,7 @@ void TcpTransport::failClosed(const QString &reason)
 
 void TcpTransport::close(const QString &reason)
 {
+    cancelPendingAttempts();
     m_open = false;
     if (m_socket && m_socket->state() != QAbstractSocket::UnconnectedState) {
         // Graceful close flushes already queued frames (e.g. handshake error / rejected).

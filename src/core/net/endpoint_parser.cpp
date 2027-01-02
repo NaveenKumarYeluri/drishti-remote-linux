@@ -16,16 +16,42 @@ bool isIPv4LinkLocal(const QHostAddress &address)
     return ok && ((ip >> 16) & 0xFFFFu) == 0xA9FEu; // 169.254.0.0/16
 }
 
-bool isPrivateIPv4(const QHostAddress &address)
+bool isPrivateIPv4(quint32 ip)
 {
-    bool ok = false;
-    const quint32 ip = address.toIPv4Address(&ok);
-    if (!ok) {
-        return false;
-    }
     const quint8 a = static_cast<quint8>((ip >> 24) & 0xFF);
     const quint8 b = static_cast<quint8>((ip >> 16) & 0xFF);
     return a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168);
+}
+
+bool isUniqueLocalIPv6(const QHostAddress &address)
+{
+    if (address.protocol() != QAbstractSocket::IPv6Protocol) {
+        return false;
+    }
+    const Q_IPV6ADDR bytes = address.toIPv6Address();
+    return (static_cast<quint8>(bytes[0]) & 0xFEu) == 0xFCu; // fc00::/7
+}
+
+bool mapIPv4MappedIPv6(const QHostAddress &address, QHostAddress &mapped)
+{
+    if (address.protocol() != QAbstractSocket::IPv6Protocol) {
+        return false;
+    }
+    const Q_IPV6ADDR bytes = address.toIPv6Address();
+    for (int i = 0; i < 10; ++i) {
+        if (static_cast<quint8>(bytes[i]) != 0) {
+            return false;
+        }
+    }
+    if (static_cast<quint8>(bytes[10]) != 0xFF || static_cast<quint8>(bytes[11]) != 0xFF) {
+        return false;
+    }
+    const quint32 ipv4 = (static_cast<quint32>(static_cast<quint8>(bytes[12])) << 24)
+        | (static_cast<quint32>(static_cast<quint8>(bytes[13])) << 16)
+        | (static_cast<quint32>(static_cast<quint8>(bytes[14])) << 8)
+        | static_cast<quint32>(static_cast<quint8>(bytes[15]));
+    mapped = QHostAddress(ipv4);
+    return true;
 }
 
 } // namespace
@@ -162,6 +188,37 @@ QStringList EndpointParser::localIPv4Addresses()
     return results;
 }
 
+QStringList EndpointParser::localIPv6Addresses()
+{
+    QStringList results;
+    const auto interfaces = QNetworkInterface::allInterfaces();
+    for (const QNetworkInterface &nic : interfaces) {
+        const auto flags = nic.flags();
+        if (!flags.testFlag(QNetworkInterface::IsUp) || !flags.testFlag(QNetworkInterface::IsRunning)
+            || flags.testFlag(QNetworkInterface::IsLoopBack)) {
+            continue;
+        }
+        const auto entries = nic.addressEntries();
+        for (const QNetworkAddressEntry &entry : entries) {
+            const QHostAddress address = entry.ip();
+            if (address.protocol() != QAbstractSocket::IPv6Protocol || address.isLoopback()
+                || address == QHostAddress::AnyIPv6 || address.isMulticast() || address.isLinkLocal()
+                || address.isSiteLocal()) {
+                continue;
+            }
+            QHostAddress mapped;
+            if (mapIPv4MappedIPv6(address, mapped)) {
+                continue;
+            }
+            const QString text = address.toString();
+            if (!results.contains(text)) {
+                results.append(text);
+            }
+        }
+    }
+    return results;
+}
+
 QStringList EndpointParser::formatDirectEndpoints(const QStringList &addresses, int port)
 {
     if (port < 1 || port > 65535) {
@@ -172,17 +229,38 @@ QStringList EndpointParser::formatDirectEndpoints(const QStringList &addresses, 
     for (const QString &raw : addresses) {
         const QString trimmed = raw.trimmed();
         QHostAddress address;
-        if (trimmed.isEmpty() || !address.setAddress(trimmed)
-            || address.protocol() != QAbstractSocket::IPv4Protocol || address.isLoopback()
-            || address == QHostAddress::AnyIPv4 || isIPv4LinkLocal(address)) {
+        if (trimmed.isEmpty() || !address.setAddress(trimmed)) {
             continue;
         }
-        const QString endpoint = QStringLiteral("%1:%2").arg(address.toString()).arg(port);
+        QHostAddress mapped;
+        if (mapIPv4MappedIPv6(address, mapped)) {
+            address = mapped;
+        }
+        int priority = 0;
+        QString endpoint;
+        if (address.protocol() == QAbstractSocket::IPv4Protocol) {
+            if (address.isLoopback() || address == QHostAddress::AnyIPv4 || isIPv4LinkLocal(address)) {
+                continue;
+            }
+            bool ok = false;
+            const quint32 ip = address.toIPv4Address(&ok);
+            priority = ok && isPrivateIPv4(ip) ? 0 : 1;
+            endpoint = QStringLiteral("%1:%2").arg(address.toString()).arg(port);
+        } else if (address.protocol() == QAbstractSocket::IPv6Protocol) {
+            if (address.isLoopback() || address == QHostAddress::AnyIPv6 || address.isMulticast()
+                || address.isLinkLocal() || address.isSiteLocal()) {
+                continue;
+            }
+            priority = isUniqueLocalIPv6(address) ? 2 : 3;
+            endpoint = QStringLiteral("[%1]:%2").arg(address.toString()).arg(port);
+        } else {
+            continue;
+        }
         if (seen.contains(endpoint)) {
             continue;
         }
         seen.append(endpoint);
-        results.append({isPrivateIPv4(address) ? 0 : 1, endpoint});
+        results.append({priority, endpoint});
     }
     std::stable_sort(results.begin(), results.end(),
                      [](const auto &a, const auto &b) { return a.first < b.first; });

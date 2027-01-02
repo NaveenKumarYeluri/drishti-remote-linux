@@ -24,6 +24,8 @@ Direct and LAN connections use a length-prefixed TCP stream on the host's direct
 
 The TCP stream is ordered and reliable. Before the handshake completes, text frames are plaintext SRP messages; they contain no secret. After `ok`, all session content is sent in binary frames containing AES-GCM ciphertext.
 
+Hosts bound to a wildcard listen address open IPv4 and IPv6 listeners on the same direct port. Controllers accept `host[:port]` or bracketed `[ipv6]:port`, resolve host names to all IPv4/IPv6 addresses, and try candidates with a 250 ms happy-eyeballs stagger, cancelling losing attempts once one connects. The framing and handshake are identical over both address families; direct P2P UDP reflection remains IPv4-only.
+
 ## Relay transport
 
 The relay uses two WebSocket endpoints on the server (default HTTP/WS port **47800**):
