@@ -140,9 +140,22 @@ static BnPtr groupK()
     return BnPtr(BN_dup(k.get()));
 }
 
-static QByteArray computeX(const QString &identity, const QString &secret, const QByteArray &salt)
+static QByteArray computeX(const QString &identity, const QString &secret, const QByteArray &salt,
+                           const QString &kdf, int iterations)
 {
     const QByteArray inner = sha256(identity.toUtf8() + QByteArray(1, ':') + secret.toUtf8());
+    if (kdf == QLatin1String(Srp::kKdfPbkdf2Sha256V1)) {
+        // PBKDF2-HMAC-SHA256 over the lowercase hex of the inner digest.
+        const QByteArray password = inner.toHex();
+        QByteArray derived(Srp::kKeySize, '\0');
+        if (PKCS5_PBKDF2_HMAC(password.constData(), password.size(),
+                              reinterpret_cast<const unsigned char *>(salt.constData()), salt.size(), iterations,
+                              EVP_sha256(), derived.size(),
+                              reinterpret_cast<unsigned char *>(derived.data())) != 1) {
+            throw std::runtime_error("PKCS5_PBKDF2_HMAC failed");
+        }
+        return derived;
+    }
     return sha256(salt + inner);
 }
 
@@ -166,8 +179,73 @@ static void randomScalar(BIGNUM *out)
 
 // ---- SrpVerifier ----
 
-SrpVerifier Srp::createVerifier(const QString &identity, const QString &secret, const QByteArray &salt)
+bool SrpVerifier::isValid() const
 {
+    if (salt.size() < 8 || verifier.size() != Srp::kPublicKeySize) {
+        return false;
+    }
+    const QString normalized = Srp::normalizeKdf(kdf);
+    if (normalized.isEmpty() || normalized != kdf) {
+        return false;
+    }
+    int resolved = 0;
+    if (!Srp::resolveKdfIterations(kdf, kdfIterations, resolved)) {
+        return false;
+    }
+    return kdfIterations == resolved;
+}
+
+bool SrpVerifier::isPbkdf2() const
+{
+    return kdf == QLatin1String(Srp::kKdfPbkdf2Sha256V1);
+}
+
+QString Srp::normalizeKdf(const QString &kdf)
+{
+    if (kdf.isEmpty() || kdf == QLatin1String(kKdfSha256V1)) {
+        return QString::fromLatin1(kKdfSha256V1);
+    }
+    if (kdf == QLatin1String(kKdfPbkdf2Sha256V1)) {
+        return QString::fromLatin1(kKdfPbkdf2Sha256V1);
+    }
+    return {};
+}
+
+bool Srp::resolveKdfIterations(const QString &kdf, int requestedIterations, int &resolvedIterations)
+{
+    const QString normalized = normalizeKdf(kdf);
+    if (normalized.isEmpty()) {
+        return false;
+    }
+    if (normalized == QLatin1String(kKdfSha256V1)) {
+        resolvedIterations = 0;
+        return true;
+    }
+    const int iterations = requestedIterations == 0 ? kDefaultPbkdf2Iterations : requestedIterations;
+    if (iterations < kMinPbkdf2Iterations || iterations > kMaxPbkdf2Iterations) {
+        return false;
+    }
+    resolvedIterations = iterations;
+    return true;
+}
+
+QStringList Srp::supportedKdfs()
+{
+    return {QString::fromLatin1(kKdfPbkdf2Sha256V1), QString::fromLatin1(kKdfSha256V1)};
+}
+
+SrpVerifier Srp::createVerifier(const QString &identity, const QString &secret, const QByteArray &salt,
+                                const QString &kdf, int kdfIterations)
+{
+    const QString normalizedKdf = normalizeKdf(kdf);
+    if (normalizedKdf.isEmpty()) {
+        throw std::invalid_argument("Unsupported SRP KDF");
+    }
+    int resolvedIterations = 0;
+    if (!resolveKdfIterations(normalizedKdf, kdfIterations, resolvedIterations)) {
+        throw std::invalid_argument("Invalid SRP KDF iteration count");
+    }
+
     QByteArray actualSalt = salt;
     if (actualSalt.isEmpty()) {
         actualSalt.resize(kSaltSize);
@@ -179,7 +257,7 @@ SrpVerifier Srp::createVerifier(const QString &identity, const QString &secret, 
         throw std::invalid_argument("Salt must be at least 8 bytes");
     }
 
-    const QByteArray x = computeX(identity, secret, actualSalt);
+    const QByteArray x = computeX(identity, secret, actualSalt, normalizedKdf, resolvedIterations);
     BnPtr xBn = binaryToBn(x);
     BnPtr g = groupG();
     BnPtr v = newBn();
@@ -189,6 +267,8 @@ SrpVerifier Srp::createVerifier(const QString &identity, const QString &secret, 
     SrpVerifier verifier;
     verifier.salt = actualSalt;
     verifier.verifier = bnToBytes(v.get(), Srp::kPublicKeySize);
+    verifier.kdf = normalizedKdf;
+    verifier.kdfIterations = resolvedIterations;
     return verifier;
 }
 
@@ -198,8 +278,13 @@ bool Srp::verifySecret(const SrpVerifier &verifier, const QString &identity, con
         return false;
     }
 
-    const SrpVerifier candidate = createVerifier(identity, secret, verifier.salt);
-    return candidate.verifier == verifier.verifier;
+    try {
+        const SrpVerifier candidate
+            = createVerifier(identity, secret, verifier.salt, verifier.kdf, verifier.kdfIterations);
+        return candidate.verifier == verifier.verifier;
+    } catch (const std::exception &) {
+        return false;
+    }
 }
 
 void Srp::deriveSessionKeys(const QByteArray &srpKey, QByteArray &controllerToHostKey, QByteArray &hostToControllerKey)
@@ -230,9 +315,18 @@ SrpClientSession::SrpClientSession(const QString &identity, const QString &secre
     m_aPublic = bnToBytes(aPub.get(), Srp::kPublicKeySize);
 }
 
-bool SrpClientSession::computeProof(const QByteArray &salt, const QByteArray &bBytes)
+bool SrpClientSession::computeProof(const QByteArray &salt, const QByteArray &bBytes, const QString &kdf,
+                                    int kdfIterations)
 {
     if (m_proofComputed || salt.size() < 8 || bBytes.isEmpty() || bBytes.size() > Srp::kPublicKeySize + 8) {
+        return false;
+    }
+    const QString normalizedKdf = Srp::normalizeKdf(kdf);
+    if (normalizedKdf.isEmpty()) {
+        return false;
+    }
+    int resolvedIterations = 0;
+    if (!Srp::resolveKdfIterations(normalizedKdf, kdfIterations, resolvedIterations)) {
         return false;
     }
 
@@ -244,7 +338,7 @@ bool SrpClientSession::computeProof(const QByteArray &salt, const QByteArray &bB
         return false;
     }
 
-    const QByteArray x = computeX(m_identity, m_secret, salt);
+    const QByteArray x = computeX(m_identity, m_secret, salt, normalizedKdf, resolvedIterations);
     BnPtr xBn = binaryToBn(x);
     BnPtr g = groupG();
     BnPtr v = newBn();

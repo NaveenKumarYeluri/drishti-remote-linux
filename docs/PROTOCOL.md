@@ -98,20 +98,21 @@ The same handshake runs over direct TCP and relayed sessions. `I` is the SRP ide
 ### 1. Controller → host: `hello`
 
 ```json
-{ "t": "hello", "v": 1, "auth": "code", "name": "Controller name", "viewOnly": false }
+{ "t": "hello", "v": 1, "auth": "code", "name": "Controller name", "viewOnly": false, "supportedKdfs": ["pbkdf2-sha256-v1", "sha256-v1"] }
 ```
 
 - `auth` is `"code"` (attended) or `"password"` (unattended).
 - `name` is trimmed to 64 characters; empty becomes `"Controller"`.
 - `viewOnly` is optional (default `false`). When `true`, the controller requests a view-only session: no remote input, clipboard sync, or file transfer for the whole session. Older hosts ignore the unknown field.
+- `supportedKdfs` is optional (defaults to `["sha256-v1"]` when omitted). New controllers advertise `["pbkdf2-sha256-v1", "sha256-v1"]`.
 
 ### 2. Host → controller: `challenge`
 
 ```json
-{ "t": "challenge", "salt": "<base64 16 bytes>", "b": "<base64 256-byte SRP B>" }
+{ "t": "challenge", "salt": "<base64 16 bytes>", "b": "<base64 256-byte SRP B>", "kdf": "pbkdf2-sha256-v1", "kdfIterations": 210000 }
 ```
 
-For attended sessions the host derives a fresh verifier from the current one-time code with a fresh random salt. For unattended sessions it uses the stored salt/verifier.
+For attended sessions the host derives a fresh verifier from the current one-time code with a fresh random salt using legacy `sha256-v1` (omitting `kdf`/`kdfIterations`). For unattended sessions it uses the stored salt/verifier; newly saved unattended passwords use `pbkdf2-sha256-v1` (default `210,000` iterations, accepted range `10,000..1,000,000`). `kdf` and `kdfIterations` are included in the challenge only when the verifier uses PBKDF2. Legacy unprefixed Base64 verifiers remain supported as `sha256-v1`. If a legacy controller does not advertise `pbkdf2-sha256-v1` against a PBKDF2 host verifier, the host replies with `version_unsupported` and asks the user to update the client.
 
 If the host is not accepting connections, or unattended access is disabled, it sends:
 
@@ -139,7 +140,7 @@ The controller verifies M2. Both sides derive session keys and immediately switc
 
 - Group: RFC 3526 2048-bit MODP (group 14), generator `g = 2`, SHA-256.
 - `k = SHA256(N | PAD(g))`
-- `x = SHA256(salt | SHA256(I | ":" | P))`
+- `x = SHA256(salt | SHA256(I | ":" | P))` (`sha256-v1`), or `PBKDF2-HMAC-SHA256(ascii(hex_lower(SHA256(I | ":" | P))), salt, iterations, 32)` (`pbkdf2-sha256-v1`, default `210,000` iterations)
 - `v = g^x mod N`
 - `A = g^a`, `B = k·v + g^b`
 - `u = SHA256(PAD(A) | PAD(B))`

@@ -25,7 +25,7 @@ Only the latest release and `main` are supported with security fixes during the 
 ### Protected against
 
 - **Passive or active relay operators** trying to read or modify session traffic. The relay sees only SRP public values, a controller display name, session IDs, and opaque AES-GCM ciphertext.
-- **Offline password guessing from disk** for unattended access. Only a random salt and SRP verifier are stored; the password is never persisted.
+- **Offline password guessing from disk** for unattended access. Only a random salt and SRP verifier are stored, derived with PBKDF2-HMAC-SHA256 (210,000 iterations by default) for new passwords; the password is never persisted.
 - **Replay, reordering, truncation, and tampering** of session packets. AES-256-GCM uses per-direction counters and implicit nonces; a mismatch closes the session.
 - **Unauthorized attended sessions.** A controller must know the current 8-character one-time code and the host user must explicitly approve the request.
 - **Code reuse after a session.** The one-time code rotates every 5 minutes and after each successful attended session.
@@ -44,7 +44,7 @@ Only the latest release and `main` are supported with security fixes during the 
 - **A malicious host user** who approves a connection and then misuses it. Remote access is inherently consensual control.
 - **Denial of service.** The relay has basic rate limits and size caps, but is not hardened against volumetric attacks. Put it behind a provider with DDoS protection if exposed publicly.
 - **Traffic analysis.** The relay and network observers can see connection metadata (device IDs, timing, sizes), even though content is encrypted. Use `wss://` to protect metadata in transit.
-- **Weak unattended passwords.** SRP slows online guessing but a weak password can still be brute-forced. Use a long, unique password and enable unattended access only when necessary.
+- **Weak unattended passwords.** SRP slows online guessing and PBKDF2 raises the offline cost per guess, but a weak password can still be brute-forced. Use a long, unique password and enable unattended access only when necessary.
 - **View-only mode as a security boundary against the host.** View-only restricts what the controller can do to the host; it does not hide the host's screen from the viewer or prevent the host user from granting a full-control session to someone else.
 - **Wayland portal consent bypass.** The desktop's screen-share prompt is the user's consent boundary for capture; if the host user approves sharing, the app captures what the portal allows. Do not approve portal prompts you do not understand.
 - **Screen-capture exclusion.** Linux has no portable equivalent of Windows `WDA_EXCLUDEFROMCAPTURE`; the viewer window can appear when this machine is captured locally (for example a same-PC host loopback test). Use a second machine or the localhost relay for clean self-tests, and do not assume the viewer is hidden from other capture tools.
@@ -58,7 +58,7 @@ Only the latest release and `main` are supported with security fixes during the 
 | Session key derivation | HKDF-SHA256 with distinct `drishti/c2h/v1` and `drishti/h2c/v1` info strings |
 | Record encryption | AES-256-GCM, 16-byte tag, implicit nonce `00000000 || counter64_be`, separate keys/counters per direction |
 | One-time codes | 8 chars from a 32-char unambiguous alphabet (40 bits), 5-minute rotation |
-| Unattended verifier | SRP verifier `v = g^x mod N` with random 16-byte salt, stored in `settings.json` under `~/.config/drishti-remote/` |
+| Unattended verifier | SRP verifier `v = g^x mod N` with random 16-byte salt and PBKDF2-HMAC-SHA256 key derivation (210,000 iterations by default), stored in `settings.json` under `~/.config/drishti-remote/` |
 | Randomness | OpenSSL `RAND_bytes` (`RAND_priv_bytes` where appropriate) |
 
 The handshake is identical for direct and relayed sessions. Pre-handshake text frames are plaintext but contain no secret material; everything after `ok` is sealed. The C++ implementation uses OpenSSL 3 `EVP` for AES-GCM/HKDF/SHA-256 and `BN_mod_exp` for SRP modular arithmetic; constant-time comparisons are used for proofs and relay control tokens.

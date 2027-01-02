@@ -2,15 +2,20 @@
 
 #include <QByteArray>
 #include <QString>
+#include <QStringList>
 
 namespace drishti {
 
-/// A stored SRP verifier (salt + v = g^x mod N). No plaintext password is retained.
+/// A stored SRP verifier (salt + v = g^x mod N) plus the KDF used to derive x.
+/// No plaintext password is retained.
 struct SrpVerifier {
     QByteArray salt;
     QByteArray verifier;
+    QString kdf = QStringLiteral("sha256-v1");
+    int kdfIterations = 0;
 
-    bool isValid() const { return salt.size() >= 8 && verifier.size() == 256; }
+    bool isValid() const;
+    bool isPbkdf2() const;
 };
 
 /// SRP-6a over the RFC 3526 2048-bit MODP group (group 14) with SHA-256.
@@ -22,10 +27,26 @@ public:
     static constexpr int kSaltSize = 16;
     static constexpr int kKeySize = 32;
     static constexpr int kPublicKeySize = 256;
+    static constexpr const char *kKdfSha256V1 = "sha256-v1";
+    static constexpr const char *kKdfPbkdf2Sha256V1 = "pbkdf2-sha256-v1";
+    static constexpr int kDefaultPbkdf2Iterations = 210000;
+    static constexpr int kMinPbkdf2Iterations = 10000;
+    static constexpr int kMaxPbkdf2Iterations = 1000000;
     static const QString kDefaultIdentity;
 
-    /// Creates a verifier for a secret. For unattended access, persist only the returned salt + verifier.
-    static SrpVerifier createVerifier(const QString &identity, const QString &secret, const QByteArray &salt = {});
+    /// Normalizes a KDF name (null/empty means legacy sha256-v1). Returns an empty string for
+    /// unsupported KDF names.
+    static QString normalizeKdf(const QString &kdf);
+    /// Resolves the effective iteration count for a KDF. PBKDF2 treats 0 as the default count
+    /// and rejects values outside the supported range; legacy SHA-256 always resolves to 0.
+    static bool resolveKdfIterations(const QString &kdf, int requestedIterations, int &resolvedIterations);
+    /// KDF names this client advertises in the SRP hello, preferred first.
+    static QStringList supportedKdfs();
+
+    /// Creates a verifier for a secret. For unattended access, persist only the returned
+    /// salt + verifier + KDF metadata (PBKDF2-SHA256 is preferred for new passwords).
+    static SrpVerifier createVerifier(const QString &identity, const QString &secret, const QByteArray &salt = {},
+                                      const QString &kdf = {}, int kdfIterations = 0);
 
     /// Checks a candidate secret against a stored verifier without keeping SRP state.
     static bool verifySecret(const SrpVerifier &verifier, const QString &identity, const QString &secret);
@@ -42,9 +63,11 @@ public:
     /// A = g^a mod N, padded to 256 bytes.
     const QByteArray &a() const { return m_aPublic; }
 
-    /// Computes M1 and the expected host proof M2 from the host's salt and public key B.
-    /// Returns false when the challenge is invalid.
-    bool computeProof(const QByteArray &salt, const QByteArray &bBytes);
+    /// Computes M1 and the expected host proof M2 from the host's salt and public key B,
+    /// using the challenge's KDF parameters (defaults to legacy sha256-v1). Returns false
+    /// when the challenge is invalid or the KDF is unsupported.
+    bool computeProof(const QByteArray &salt, const QByteArray &bBytes, const QString &kdf = {},
+                      int kdfIterations = 0);
 
     /// Verifies the host's M2 proof in constant time.
     bool verifyHostProof(const QByteArray &hostEvidence) const;

@@ -41,6 +41,25 @@ QDateTime parseDate(const QJsonObject &obj, const char *key)
     return {};
 }
 
+bool parseIterationCount(const QString &text, int &out)
+{
+    if (text.isEmpty()) {
+        return false;
+    }
+    for (const QChar ch : text) {
+        if (ch < QLatin1Char('0') || ch > QLatin1Char('9')) {
+            return false;
+        }
+    }
+    bool ok = false;
+    const int value = text.toInt(&ok);
+    if (!ok) {
+        return false;
+    }
+    out = value;
+    return true;
+}
+
 } // namespace
 
 AppSettings AppSettings::createDefault()
@@ -95,14 +114,33 @@ QString AppSettings::effectiveControllerName() const
 
 SrpVerifier AppSettings::unattendedVerifierValue() const
 {
-    if (unattendedSalt.trimmed().isEmpty() || unattendedVerifier.trimmed().isEmpty()) {
+    const QString saltText = unattendedSalt.trimmed();
+    const QString verifierText = unattendedVerifier.trimmed();
+    if (saltText.isEmpty() || verifierText.isEmpty()) {
         return {};
     }
-    const QByteArray salt = QByteArray::fromBase64(unattendedSalt.toLatin1());
-    const QByteArray verifier = QByteArray::fromBase64(unattendedVerifier.toLatin1());
+    const QByteArray salt = QByteArray::fromBase64(saltText.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+
+    // Legacy verifiers are bare Base64 (sha256-v1); new verifiers carry the KDF prefix.
+    QString kdf = QString::fromLatin1(Srp::kKdfSha256V1);
+    int iterations = 0;
+    QString verifierBase64 = verifierText;
+    if (verifierText.startsWith(QStringLiteral("pbkdf2-sha256-v1:"))) {
+        const QStringList parts = verifierText.split(QLatin1Char(':'));
+        if (parts.size() != 3 || !parseIterationCount(parts[1], iterations)) {
+            return {};
+        }
+        kdf = parts[0];
+        verifierBase64 = parts[2];
+    }
+    const QByteArray verifier
+        = QByteArray::fromBase64(verifierBase64.toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+
     SrpVerifier result;
     result.salt = salt;
     result.verifier = verifier;
+    result.kdf = kdf;
+    result.kdfIterations = iterations;
     if (!result.isValid()) {
         return {};
     }
@@ -111,9 +149,14 @@ SrpVerifier AppSettings::unattendedVerifierValue() const
 
 void AppSettings::setUnattendedPassword(const QString &password)
 {
-    const SrpVerifier verifier = Srp::createVerifier(Srp::kDefaultIdentity, password);
+    const SrpVerifier verifier = Srp::createVerifier(Srp::kDefaultIdentity, password, {},
+                                                     QString::fromLatin1(Srp::kKdfPbkdf2Sha256V1),
+                                                     Srp::kDefaultPbkdf2Iterations);
     unattendedSalt = QString::fromLatin1(verifier.salt.toBase64());
-    unattendedVerifier = QString::fromLatin1(verifier.verifier.toBase64());
+    unattendedVerifier = QStringLiteral("%1:%2:%3")
+                             .arg(verifier.kdf)
+                             .arg(verifier.kdfIterations)
+                             .arg(QString::fromLatin1(verifier.verifier.toBase64()));
     unattendedEnabled = true;
 }
 

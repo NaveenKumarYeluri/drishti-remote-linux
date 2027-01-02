@@ -2,7 +2,7 @@
 
 > **This file is the single source of truth for the project.** Update it whenever architecture, status, commands, or decisions change. Other AIs/developers should read this first, then [docs/](docs/).
 
-Last updated: 2027-01-01
+Last updated: 2027-01-02
 
 ## 1. What we are building
 
@@ -18,7 +18,7 @@ Last updated: 2027-01-01
 
 - Remote screen viewing and mouse/keyboard control over LAN or internet.
 - Hybrid connectivity: LAN discovery (UDP), direct TCP, optional self-hosted relay for 9-digit-ID connections, direct UDP hole punching with relay fallback.
-- Security: end-to-end encryption (SRP-6a PAKE + AES-256-GCM), rotating one-time code, host approval by default, opt-in unattended mode (stored SRP verifier only).
+- Security: end-to-end encryption (SRP-6a PAKE + AES-256-GCM), rotating one-time code, host approval by default, opt-in unattended mode (stored PBKDF2-SHA256 SRP verifier only; legacy `sha256-v1` verifiers still accepted).
 - Multi-monitor selection, adaptive JPEG streaming, clipboard sync (text/images/copied files), encrypted in-session chat, view-only sessions, resumable bidirectional file transfer, host system audio (opt-in), session recording, address book, history, light/dark theme, rotating privacy-safe logs, in-app local relay controls, in-app updates.
 
 ## 2. Agreed decisions (Q&A with the owner)
@@ -67,7 +67,8 @@ scripts/smoke-package.sh                Headless checks for release assets, chec
 deploy/                                 systemd unit, desktop entry, udev rule, Caddy example, AppImage config
 src/
   core/                                 Static lib `drishti_core` (Qt6::Core/Network/Gui, OpenSSL):
-    crypto/                             Srp (OpenSSL BIGNUM SRP-6a), SrpVerifier, OneTimeCode,
+    crypto/                             Srp (OpenSSL BIGNUM SRP-6a, sha256-v1 + pbkdf2-sha256-v1 KDF
+                                        negotiation), SrpVerifier, OneTimeCode,
                                         SecureChannel (AES-256-GCM, HKDF-SHA256, counter nonces)
     protocol/                           Packet codecs (kinds 1–6), ControlMessage (JSON), ChatRules,
                                         AudioRules, ClipboardRules, FileTransferRules, UdpReflection, RelaySignal
@@ -118,7 +119,7 @@ The architecture mirrors the upstream Windows edition ([docs/ARCHITECTURE.md](do
 
 - `core` depends only on Qt (Core/Network/Gui) + OpenSSL. `platform` and `server` depend on `core`. `app` depends on `core` + `platform`.
 - Transports: direct TCP (1-byte kind + 4-byte big-endian length + payload, port 47821), relay WebSockets (`/ws/host`, `/ws/control`, port 47800), reliable UDP (`DRU1`) for direct P2P with relay fallback before the SRP handshake.
-- Handshake: SRP-6a (RFC 3526 group 14, SHA-256, identity `drishti`), then AES-256-GCM with directional HKDF keys and counter nonces. Plaintext packets: `[kind:1][payload]` — 1 video, 2 control JSON, 3 clipboard text, 4 file chunk, 5 clipboard image, 6 audio.
+- Handshake: SRP-6a (RFC 3526 group 14, SHA-256, identity `drishti`) with `supportedKdfs` negotiation: controllers advertise `pbkdf2-sha256-v1` + `sha256-v1`; attended codes use legacy `sha256-v1`; new unattended passwords store a `pbkdf2-sha256-v1` verifier (210,000 iterations, `pbkdf2-sha256-v1:<iterations>:<base64>` in `unattendedVerifier`) with bare-Base64 legacy fallback, and PBKDF2 hosts reject legacy controllers with `version_unsupported`. Then AES-256-GCM with directional HKDF keys and counter nonces. Plaintext packets: `[kind:1][payload]` — 1 video, 2 control JSON, 3 clipboard text, 4 file chunk, 5 clipboard image, 6 audio.
 - Host service: direct listener, LAN discovery (UDP 47825), relay loop with backoff, 5-minute OTP rotation, consent prompts (60 s, Deny default), per-session runners with view-only enforcement, XTest (X11) or uinput (Wayland) input injection (view-only fallback when unavailable), clipboard polling (~700 ms) for text/images/copied files, per-session system-audio capture (opt-in `shareAudio` via `audioCaptureFactory`; `supportsAudio` advertised only when `tryStart` succeeds), host→controller file transfer.
 - Controller service: connect (direct/relay), handshake, viewer events, input/clipboard/file/chat helpers (chat stays available in view-only), view-only local enforcement, outgoing file pause/resume/cancel (`setFileSendPaused`, `cancelFileSend`), host-file offers with Receive/Decline (60 s timeout) and progress/completion/cancel events, automatic clipboard file batches with per-group limits and echo suppression, and validated `audioReceived` chunks when the host advertises audio. The app passes `LinuxClipboard` to both host and controller, shows viewer notices for clipboard files/errors, and marks copied diagnostics as already seen. The Qt viewer forwards keyboard/mouse/wheel/text over the letterboxed screen surface, maps Qt keys to Windows VKs (`src/app/services/virtual_keys`), and releases all held inputs on focus loss, chat focus, or close. `ViewerWindow` owns the shared right-side pane (Chat and Files tabs via `FileTransferPanel`), the top-of-screen host offer banner, compact transfer progress, drag-and-drop/multi-select send queue, shared-file history, and viewer system-audio playback (`ViewerAudioController`: lazy start, Mute/Unmute at volume 80/0, one-time unavailable notice, stop on close/dispose).
 - Session recording: `ViewerRecordingController` wraps `SessionRecorder` to write received JPEG frames to local `.drishtirec` files (video only, local-only, allowed in view-only). `ViewerWindow` adds a Record/Stop button and `REC mm:ss` chip, stopping on session close, viewer dispose, or size/frame limits. `SessionRecordingFile` validates magic/version, monotonic frames, footer count/duration, and no trailing data; `.part` files are renamed atomically on stop or removed when empty/failed. `RecordingPlayer` owns validated playback state and coalesced `QtConcurrent` frame decode; `RecordingWindow` renders the letterboxed frame with seek/play controls. `RecordingsLibrary` lists valid files newest-first up to `recordingListLimit` (default 10, clamped 1–500) and deletes only confirmed `.drishtirec` files strictly inside the recordings folder; `MainWindow` wires the Recordings page, folder opening, status messages, and confirmation dialog.

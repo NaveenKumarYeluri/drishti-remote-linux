@@ -906,6 +906,111 @@ private slots:
         }
     }
 
+    void handshakePbkdf2Negotiation()
+    {
+        // New controllers advertise supportedKdfs and complete a PBKDF2 unattended handshake.
+        {
+            MemoryTransport *a = nullptr;
+            MemoryTransport *b = nullptr;
+            MemoryTransport::createPair(a, b);
+            const SrpVerifier verifier = Srp::createVerifier(
+                Srp::kDefaultIdentity, QStringLiteral("Meera-password-42"), {},
+                QString::fromLatin1(Srp::kKdfPbkdf2Sha256V1));
+            QCOMPARE(verifier.kdfIterations, Srp::kDefaultPbkdf2Iterations);
+            HostAuthOptions options;
+            options.allowAttended = false;
+            options.allowUnattended = true;
+            options.unattendedVerifier = verifier;
+            bool approvalCalled = false;
+            SessionHandshake *host = SessionHandshake::acceptAsHost(
+                a, options, [&approvalCalled](const AuthContext &, std::function<void(bool)> decision) {
+                    approvalCalled = true;
+                    decision(true);
+                });
+            auto *controller = SessionHandshake::connectAsController(
+                b, QStringLiteral("Meera-password-42"), QStringLiteral("password"), QStringLiteral("Ananya"));
+            HostHandshakeResult hostResult;
+            ControllerHandshakeResult controllerResult;
+            connect(host, &SessionHandshake::hostFinished, this,
+                    [&hostResult](const HostHandshakeResult &r) { hostResult = r; });
+            connect(controller, &SessionHandshake::controllerFinished, this,
+                    [&controllerResult](const ControllerHandshakeResult &r) { controllerResult = r; });
+            QTRY_VERIFY_WITH_TIMEOUT(hostResult.success && controllerResult.success, 5000);
+            QVERIFY(hostResult.isUnattended);
+            QVERIFY(!approvalCalled);
+            delete a;
+            delete b;
+        }
+
+        // A legacy controller that does not advertise supportedKdfs is rejected by a PBKDF2 host.
+        {
+            MemoryTransport *a = nullptr;
+            MemoryTransport *b = nullptr;
+            MemoryTransport::createPair(a, b);
+            const SrpVerifier verifier = Srp::createVerifier(
+                Srp::kDefaultIdentity, QStringLiteral("Meera-password-42"), {},
+                QString::fromLatin1(Srp::kKdfPbkdf2Sha256V1), 10000);
+            HostAuthOptions options;
+            options.allowAttended = false;
+            options.allowUnattended = true;
+            options.unattendedVerifier = verifier;
+            SessionHandshake *host = SessionHandshake::acceptAsHost(
+                a, options, [](const AuthContext &, std::function<void(bool)> decision) { decision(true); });
+            HostHandshakeResult hostResult;
+            connect(host, &SessionHandshake::hostFinished, this,
+                    [&hostResult](const HostHandshakeResult &r) { hostResult = r; });
+            QSignalSpy peerFrames(b, &Transport::frameReceived);
+            QVERIFY(b->sendText(QStringLiteral(
+                R"({"t":"hello","v":1,"auth":"password","name":"Legacy","viewOnly":false})")));
+            QTRY_VERIFY_WITH_TIMEOUT(!hostResult.errorCode.isEmpty(), 3000);
+            QCOMPARE(hostResult.errorCode, QStringLiteral("version_unsupported"));
+            QVERIFY(hostResult.errorMessage.contains(QStringLiteral("update")));
+            QTRY_VERIFY(!peerFrames.isEmpty());
+            const auto frame = qvariant_cast<TransportFrame>(peerFrames.at(0).at(0));
+            QCOMPARE(frame.kind, TransportFrame::Kind::Text);
+            const QJsonObject error = QJsonDocument::fromJson(frame.text.toUtf8()).object();
+            QCOMPARE(error.value(QStringLiteral("t")).toString(), QStringLiteral("error"));
+            QCOMPARE(error.value(QStringLiteral("code")).toString(), QStringLiteral("version_unsupported"));
+            delete a;
+            delete b;
+        }
+
+        // The controller advertises supportedKdfs and rejects an out-of-range PBKDF2 iteration count.
+        {
+            MemoryTransport *a = nullptr;
+            MemoryTransport *b = nullptr;
+            MemoryTransport::createPair(a, b);
+            auto *controller = SessionHandshake::connectAsController(
+                a, QStringLiteral("Meera-password-42"), QStringLiteral("password"), QStringLiteral("Kabir"));
+            ControllerHandshakeResult controllerResult;
+            connect(controller, &SessionHandshake::controllerFinished, this,
+                    [&controllerResult](const ControllerHandshakeResult &r) { controllerResult = r; });
+            QSignalSpy peerFrames(b, &Transport::frameReceived);
+            QTRY_VERIFY(!peerFrames.isEmpty());
+            const auto helloFrame = qvariant_cast<TransportFrame>(peerFrames.at(0).at(0));
+            const QJsonObject hello = QJsonDocument::fromJson(helloFrame.text.toUtf8()).object();
+            const QJsonArray supportedKdfs = hello.value(QStringLiteral("supportedKdfs")).toArray();
+            QStringList kdfs;
+            for (const QJsonValue &value : supportedKdfs) {
+                kdfs.append(value.toString());
+            }
+            QVERIFY(kdfs.contains(QStringLiteral("pbkdf2-sha256-v1")));
+            QVERIFY(kdfs.contains(QStringLiteral("sha256-v1")));
+
+            QJsonObject challenge;
+            challenge[QStringLiteral("t")] = QStringLiteral("challenge");
+            challenge[QStringLiteral("salt")] = QString::fromLatin1(QByteArray(16, '\x11').toBase64());
+            challenge[QStringLiteral("b")] = QString::fromLatin1(QByteArray(256, '\x22').toBase64());
+            challenge[QStringLiteral("kdf")] = QStringLiteral("pbkdf2-sha256-v1");
+            challenge[QStringLiteral("kdfIterations")] = 999;
+            QVERIFY(b->sendText(QString::fromUtf8(QJsonDocument(challenge).toJson(QJsonDocument::Compact))));
+            QTRY_VERIFY_WITH_TIMEOUT(!controllerResult.errorCode.isEmpty(), 3000);
+            QCOMPARE(controllerResult.errorCode, QStringLiteral("protocol_error"));
+            delete a;
+            delete b;
+        }
+    }
+
     void lanDiscoveryLoopback()
     {
         // Use an uncommon port to avoid clashing with a running instance.
@@ -1263,6 +1368,7 @@ private slots:
         fresh.defaultJpegQuality = 500; // normalized to 95 on save
         fresh.theme = QStringLiteral("Light");
         fresh.setUnattendedPassword(QStringLiteral("secret-pass"));
+        QVERIFY(fresh.unattendedVerifier.startsWith(QStringLiteral("pbkdf2-sha256-v1:210000:")));
         QVERIFY(fresh.unattendedVerifierValue().isValid());
         SavedDevice device;
         device.deviceId = QStringLiteral("123456789");
@@ -1297,6 +1403,8 @@ private slots:
 
         // Unattended password verification round-trip.
         const SrpVerifier verifier = reloaded.unattendedVerifierValue();
+        QCOMPARE(verifier.kdf, QStringLiteral("pbkdf2-sha256-v1"));
+        QCOMPARE(verifier.kdfIterations, Srp::kDefaultPbkdf2Iterations);
         QVERIFY(Srp::verifySecret(verifier, Srp::kDefaultIdentity, QStringLiteral("secret-pass")));
 
         // Corrupt file gets backed up and replaced by defaults.
@@ -1310,6 +1418,44 @@ private slots:
         const QStringList backups = QDir(store.directoryPath())
                                         .entryList({QStringLiteral("settings.corrupt.*.json")}, QDir::Files);
         QVERIFY(!backups.isEmpty());
+    }
+
+    void legacyUnattendedVerifierCompatibility()
+    {
+        const QByteArray salt(16, '\x33');
+        const SrpVerifier legacyVerifier = Srp::createVerifier(Srp::kDefaultIdentity,
+                                                               QStringLiteral("old-password-1"), salt);
+        QCOMPARE(legacyVerifier.kdf, QStringLiteral("sha256-v1"));
+
+        AppSettings legacy;
+        legacy.unattendedEnabled = true;
+        legacy.unattendedSalt = QString::fromLatin1(legacyVerifier.salt.toBase64());
+        legacy.unattendedVerifier = QString::fromLatin1(legacyVerifier.verifier.toBase64());
+        AppSettings parsed = AppSettings::fromJson(legacy.toJson());
+        const SrpVerifier loaded = parsed.unattendedVerifierValue();
+        QVERIFY(loaded.isValid());
+        QCOMPARE(loaded.kdf, QStringLiteral("sha256-v1"));
+        QCOMPARE(loaded.kdfIterations, 0);
+        QVERIFY(Srp::verifySecret(loaded, Srp::kDefaultIdentity, QStringLiteral("old-password-1")));
+        parsed.normalize();
+        QVERIFY(parsed.unattendedEnabled);
+
+        // Malformed PBKDF2 metadata is rejected and cleared on normalization.
+        AppSettings malformed = legacy;
+        malformed.unattendedVerifier = QStringLiteral("pbkdf2-sha256-v1:123:")
+            + QString::fromLatin1(legacyVerifier.verifier.toBase64());
+        QVERIFY(!malformed.unattendedVerifierValue().isValid());
+        malformed.normalize();
+        QVERIFY(!malformed.unattendedEnabled);
+        QVERIFY(malformed.unattendedSalt.isEmpty());
+        QVERIFY(malformed.unattendedVerifier.isEmpty());
+
+        AppSettings unknownKdf = legacy;
+        unknownKdf.unattendedVerifier = QStringLiteral("scrypt-v1:210000:")
+            + QString::fromLatin1(legacyVerifier.verifier.toBase64());
+        QVERIFY(!unknownKdf.unattendedVerifierValue().isValid());
+        unknownKdf.normalize();
+        QVERIFY(!unknownKdf.unattendedEnabled);
     }
 
     void audioPcmConverterPassThroughAndDownsample()

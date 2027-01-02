@@ -10,6 +10,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <stdexcept>
 
 using namespace drishti;
 
@@ -57,6 +58,79 @@ private slots:
         SrpHostSession host(verifier);
         QVERIFY(client.computeProof(host.salt(), host.b()));
         QVERIFY(!host.verifyClientProof(client.a(), client.clientEvidence()));
+    }
+
+    void srpPbkdf2RoundTrip()
+    {
+        // Deterministic vector at the lower bound of the PBKDF2 iteration range.
+        const QByteArray salt(16, '\x22');
+        const SrpVerifier verifier = Srp::createVerifier(
+            QStringLiteral("drishti"), QStringLiteral("ABCD-2345"), salt,
+            QString::fromLatin1(Srp::kKdfPbkdf2Sha256V1), 10000);
+        QVERIFY(verifier.isValid());
+        QVERIFY(verifier.isPbkdf2());
+        QCOMPARE(verifier.kdf, QStringLiteral("pbkdf2-sha256-v1"));
+        QCOMPARE(verifier.kdfIterations, 10000);
+        QCOMPARE(verifier.verifier.toHex(),
+                 QByteArray("00782ec4762d53a7598e660d18e78d1e6bf269d23558977a5b484a43a7444eb2"
+                            "1d58aa8b585c3cb90dbc49822a0b6babbd8d9b370bc0d56c8b4347d70be985b5c9"
+                            "6c772a3bd0f571dd891f5121de9bda391d5bfb5c8290bcad011ceb758477a976ca"
+                            "57227d8f4bbda6fc50fae8db77157ea679feccd55ac8e7aead20c44c0cde1bd9"
+                            "9f20ea885ee0170e6b003a4fd81a85c6917eb4563ba94856a892f7a5c5c53390a2"
+                            "5d34e2434b414c2a8dc6d535a0dc5f04fd3872ec35ccea55cf038f413c34b3f4c"
+                            "04896e04397ed6895b58294d48df7a3cf18b16539c492fe6db82c222a11d86683"
+                            "71c84e2f973b8308bb46f5233eb21424c39ab1dd8b79f0c26e9be53a"));
+        QVERIFY(Srp::verifySecret(verifier, QStringLiteral("drishti"), QStringLiteral("ABCD-2345")));
+        QVERIFY(!Srp::verifySecret(verifier, QStringLiteral("drishti"), QStringLiteral("WRONG-CODE")));
+
+        SrpClientSession client(QStringLiteral("drishti"), QStringLiteral("ABCD-2345"));
+        SrpHostSession host(verifier);
+        QVERIFY(client.computeProof(host.salt(), host.b(), verifier.kdf, verifier.kdfIterations));
+        QVERIFY(host.verifyClientProof(client.a(), client.clientEvidence()));
+        QCOMPARE(host.sessionKey(), client.sessionKey());
+        QVERIFY(client.verifyHostProof(host.hostEvidence()));
+
+        // A legacy controller that ignores the challenge KDF must not authenticate.
+        SrpClientSession legacyClient(QStringLiteral("drishti"), QStringLiteral("ABCD-2345"));
+        SrpHostSession legacyHost(verifier);
+        QVERIFY(legacyClient.computeProof(legacyHost.salt(), legacyHost.b()));
+        QVERIFY(!legacyHost.verifyClientProof(legacyClient.a(), legacyClient.clientEvidence()));
+
+        // A zero iteration count selects the default when encoding a new verifier.
+        const SrpVerifier defaults = Srp::createVerifier(QStringLiteral("drishti"), QStringLiteral("ABCD-2345"),
+                                                         salt, QString::fromLatin1(Srp::kKdfPbkdf2Sha256V1));
+        QCOMPARE(defaults.kdfIterations, Srp::kDefaultPbkdf2Iterations);
+        QVERIFY(defaults.isValid());
+
+        // Unsupported KDFs and out-of-range iteration counts are rejected.
+        bool threw = false;
+        try {
+            Srp::createVerifier(QStringLiteral("drishti"), QStringLiteral("ABCD-2345"), salt,
+                                QString::fromLatin1(Srp::kKdfPbkdf2Sha256V1), 999);
+        } catch (const std::invalid_argument &) {
+            threw = true;
+        }
+        QVERIFY(threw);
+        threw = false;
+        try {
+            Srp::createVerifier(QStringLiteral("drishti"), QStringLiteral("ABCD-2345"), salt,
+                                QStringLiteral("scrypt-v1"));
+        } catch (const std::invalid_argument &) {
+            threw = true;
+        }
+        QVERIFY(threw);
+
+        SrpVerifier invalid;
+        invalid.salt = salt;
+        invalid.verifier = verifier.verifier;
+        invalid.kdf = QStringLiteral("scrypt-v1");
+        QVERIFY(!invalid.isValid());
+        invalid.kdf = QStringLiteral("pbkdf2-sha256-v1");
+        invalid.kdfIterations = 5000;
+        QVERIFY(!invalid.isValid());
+        invalid.kdf = QStringLiteral("sha256-v1");
+        invalid.kdfIterations = 10000;
+        QVERIFY(!invalid.isValid());
     }
 
     void secureChannelRoundTrip()

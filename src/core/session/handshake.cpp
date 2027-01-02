@@ -3,10 +3,13 @@
 #include "core/crypto/one_time_code.h"
 #include "core/protocol/packets.h"
 
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
 #include <QTimer>
+#include <cmath>
+#include <limits>
 
 namespace drishti {
 
@@ -30,6 +33,40 @@ bool parseJsonObject(const QByteArray &utf8, QJsonObject &out)
     }
     out = doc.object();
     return true;
+}
+
+/// Mirrors GetInt in the Windows edition: only whole JSON numbers in the Int32 range are accepted.
+bool parseJsonInt(const QJsonValue &value, int &out)
+{
+    if (!value.isDouble()) {
+        return false;
+    }
+    const double number = value.toDouble();
+    if (number != std::trunc(number) || number < std::numeric_limits<int>::min()
+        || number > std::numeric_limits<int>::max()) {
+        return false;
+    }
+    out = static_cast<int>(number);
+    return true;
+}
+
+QStringList parseSupportedKdfs(const QJsonValue &value)
+{
+    QStringList result;
+    if (!value.isArray()) {
+        return result;
+    }
+    const QJsonArray items = value.toArray();
+    for (const QJsonValue &item : items) {
+        if (!item.isString()) {
+            continue;
+        }
+        const QString text = item.toString();
+        if (!text.trimmed().isEmpty() && !result.contains(text)) {
+            result.append(text);
+        }
+    }
+    return result;
 }
 
 } // namespace
@@ -153,6 +190,11 @@ void SessionHandshake::startController(const QString &secret, const QString &aut
         hello[QStringLiteral("auth")] = m_authMode;
         hello[QStringLiteral("name")] = m_controllerName;
         hello[QStringLiteral("viewOnly")] = m_requestedViewOnly;
+        QJsonArray supportedKdfs;
+        for (const QString &kdf : Srp::supportedKdfs()) {
+            supportedKdfs.append(kdf);
+        }
+        hello[QStringLiteral("supportedKdfs")] = supportedKdfs;
         sendJson(hello);
     }
 }
@@ -210,6 +252,7 @@ void SessionHandshake::handleHostText(const QByteArray &utf8)
         }
         const QString controllerName = sanitizeName(obj.value(QStringLiteral("name")).toString());
         const bool requestedViewOnly = obj.value(QStringLiteral("viewOnly")).toBool(false);
+        const QStringList supportedKdfs = parseSupportedKdfs(obj.value(QStringLiteral("supportedKdfs")));
         const QString auth = obj.value(QStringLiteral("auth")).toString();
         if (auth != QLatin1String(ControlTypes::kAuthCode)
             && auth != QLatin1String(ControlTypes::kAuthPassword)) {
@@ -232,6 +275,15 @@ void SessionHandshake::handleHostText(const QByteArray &utf8)
                 return;
             }
             verifier = m_options.unattendedVerifier;
+            if (verifier.isPbkdf2()
+                && !supportedKdfs.contains(QString::fromLatin1(Srp::kKdfPbkdf2Sha256V1))) {
+                const QString code = QString::fromLatin1(HandshakeErrors::kVersionUnsupported);
+                const QString message
+                    = QStringLiteral("Please update your client to connect with this host's unattended password.");
+                sendWireError(code, message);
+                failHost(code, message);
+                return;
+            }
         } else {
             if (!m_options.allowAttended || !m_options.oneTimeCodeProvider) {
                 sendWireError(QString::fromLatin1(HandshakeErrors::kConnectionsDisabled),
@@ -262,6 +314,10 @@ void SessionHandshake::handleHostText(const QByteArray &utf8)
         challenge[QStringLiteral("t")] = QStringLiteral("challenge");
         challenge[QStringLiteral("salt")] = QString::fromLatin1(m_hostSrp->salt().toBase64());
         challenge[QStringLiteral("b")] = QString::fromLatin1(m_hostSrp->b().toBase64());
+        if (verifier.isPbkdf2()) {
+            challenge[QStringLiteral("kdf")] = verifier.kdf;
+            challenge[QStringLiteral("kdfIterations")] = verifier.kdfIterations;
+        }
         sendJson(challenge);
         m_state = State::HostWaitProof;
         m_timer->start(m_handshakeTimeoutMs);
@@ -418,9 +474,22 @@ void SessionHandshake::handleControllerText(const QByteArray &utf8)
             failController(QString::fromLatin1(HandshakeErrors::kProtocolError));
             return;
         }
+        const QString rawKdf = obj.value(QStringLiteral("kdf")).toString();
+        const QString challengeKdf
+            = rawKdf.isEmpty() ? QString::fromLatin1(Srp::kKdfSha256V1) : rawKdf;
+        int kdfIterations = 0;
+        int parsedIterations = 0;
+        if (parseJsonInt(obj.value(QStringLiteral("kdfIterations")), parsedIterations)) {
+            kdfIterations = parsedIterations;
+        }
+        if (challengeKdf == QLatin1String(Srp::kKdfPbkdf2Sha256V1)
+            && (kdfIterations < Srp::kMinPbkdf2Iterations || kdfIterations > Srp::kMaxPbkdf2Iterations)) {
+            failController(QString::fromLatin1(HandshakeErrors::kProtocolError));
+            return;
+        }
         try {
             m_clientSrp = std::make_unique<SrpClientSession>(Srp::kDefaultIdentity, m_secret);
-            if (!m_clientSrp->computeProof(salt, bBytes)) {
+            if (!m_clientSrp->computeProof(salt, bBytes, challengeKdf, kdfIterations)) {
                 failController(QString::fromLatin1(HandshakeErrors::kProtocolError));
                 return;
             }
