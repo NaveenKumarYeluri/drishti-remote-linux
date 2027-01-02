@@ -223,13 +223,8 @@ private:
                     tunnel->client->disconnectFromHost();
                 }
             });
-#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
             connect(upstream, &QAbstractSocket::errorOccurred, this,
                     [tunnel](QAbstractSocket::SocketError) {
-#else
-            connect(upstream, qOverload<QAbstractSocket::SocketError>(&QAbstractSocket::error),
-                    this, [tunnel](QAbstractSocket::SocketError) {
-#endif
                         if (tunnel->client) {
                             tunnel->client->disconnectFromHost();
                         }
